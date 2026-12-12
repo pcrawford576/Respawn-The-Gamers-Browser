@@ -29,6 +29,7 @@ function render() {
 
   renderAccountsLabel();
   renderKeyHints();
+  renderGrip();
   document.body.classList.toggle('fullscreen', !!state.fullscreen);
 
   // Sidebar
@@ -36,11 +37,39 @@ function render() {
     b.classList.toggle('active', b.dataset.panel === state.sidebar));
 }
 
+// The tabs the strip shows: the clan of the tab you're on (or every tab with "Show all tabs" in the clan picker).
+function shownTabs() {
+  if (!state) return [];
+  if (state.settings?.tabs_all || !state.groups) return state.tabs;
+  return state.tabs.filter((t) => t.group === state.group);
+}
+
+function renderClanPicker() {
+  const btn = $('#clan-tabs-btn');
+  const groups = state.groups || [];
+  const used = groups.filter((g) => g.tabs > 0);
+  // Only worth showing once there's more than one group to pick from.
+  btn.hidden = groups.length < 2 && !state.settings?.tabs_all;
+  const all = !!state.settings?.tabs_all;
+  const cur = groups.find((g) => g.id === state.group);
+  // "[WoS] Walking on Sunshine Main" → "Walking on Sunshine Main" on the button (the tag is the same for every clan).
+  $('#clan-tabs-label').textContent = all ? 'All tabs' : (cur?.name || 'Other tabs').replace(/^\[[^\]]*\]\s*/, '');
+  const others = all ? 0 : state.tabs.length - shownTabs().length;
+  const more = $('#clan-tabs-more');
+  more.hidden = !others;
+  more.textContent = `+${others}`;
+  btn.classList.toggle('all', all);
+  btn.title = (all ? 'Showing every tab' : `Showing ${cur?.name || 'Other tabs'}`) +
+    (others ? ` · ${others} more tab${others === 1 ? '' : 's'} in ${used.length - 1} other group${used.length === 2 ? '' : 's'}` : '') +
+    '\nClick to pick a clan and see its accounts';
+}
+
 function renderTabs() {
   // Don't rebuild the strip under the mouse while a tab is being dragged.
   if (drag) { drag.pendingRender = true; return; }
+  renderClanPicker();
   tabsEl.innerHTML = '';
-  for (const t of state.tabs) {
+  for (const t of shownTabs()) {
     const el = document.createElement('div');
     el.dataset.id = t.id;
     const isActive = t.id === state.active;
@@ -51,7 +80,7 @@ function renderTabs() {
     // A tab's own name prefixes its title: "Basketkase – Total Battle".
     const tabName = t.name;
     el.title = (tabName ? tabName + '\n' : '') + (t.title || t.url) + (status ? '\n' + status : '') +
-      (t.pinned ? '\nKept loaded (never unloaded)' : '') + '\nRight-click to rename';
+      (t.pinned ? '\nKept loaded (never unloaded)' : '') + '\nRight-click to save the account';
     const baseTitle = t.title || hostOf(t.url) || 'New Tab';
     // With a name, keep just the site part ("Total Battle: Tactical War Game" → "Total Battle").
     const label = tabName
@@ -129,8 +158,12 @@ function endDrag() {
   if (d.active) {
     suppressClick = true;
     setTimeout(() => (suppressClick = false), 0);
-    const index = [...tabsEl.children].indexOf(d.el);
+    // The strip may show only one clan's tabs: place the tab next to its new neighbour in the full list.
+    const order = [...tabsEl.children].map((x) => Number(x.dataset.id));
+    const k = order.indexOf(d.id);
     const from = state.tabs.findIndex((t) => t.id === d.id);
+    const rest = state.tabs.filter((t) => t.id !== d.id).map((t) => t.id);
+    const index = k > 0 ? rest.indexOf(order[k - 1]) + 1 : order.length > 1 ? rest.indexOf(order[1]) : from;
     if (index !== from) {
       // Update locally right away so the strip doesn't jump back, then tell Rust.
       const [t] = state.tabs.splice(from, 1);
@@ -145,9 +178,10 @@ tabsEl.addEventListener('pointercancel', endDrag);
 
 // ---------- switch tabs with the keyboard ----------
 function cycleTab(step) {
-  if (!state || state.tabs.length < 2) return;
-  const i = state.tabs.findIndex((t) => t.id === state.active);
-  const next = state.tabs[(i + step + state.tabs.length) % state.tabs.length];
+  const tabs = shownTabs();   // within the clan the strip shows
+  if (tabs.length < 2) return;
+  const i = tabs.findIndex((t) => t.id === state.active);
+  const next = tabs[(i + step + tabs.length) % tabs.length];
   invoke('activate_tab', { id: next.id });
 }
 
@@ -183,6 +217,7 @@ invoke('get_state').then((s) => { state = s; render(); });
 
 // ---------- controls ----------
 $('#newtab').addEventListener('click', () => invoke('new_tab', {}));
+$('#clan-tabs-btn').addEventListener('click', () => invoke('clan_tabs_menu'));
 $('#tabstrip').addEventListener('dblclick', (e) => {
   if (e.target === e.currentTarget || e.target.id === 'tabs') invoke('new_tab', {});
 });
@@ -389,21 +424,88 @@ document.addEventListener('contextmenu', (e) => {
   if (!e.target.closest('input, textarea')) e.preventDefault();
 });
 
-// ---------- rename a tab / pick its account ----------
+// ---------- Save account (tab right-click): name, clan and linked game account ----------
 const acctModal = $('#acct-modal');
 const acctPick = $('#acct-pick');
 const acctName = $('#acct-name');
+const acctClan = $('#acct-clan');
+const acctGame = $('#acct-game');
 let acctEditing = 0;
 let acctOwnSlot = 0;
+let acctLastGameName = '';
 
 const savedAccounts = () => state?.settings?.saved_accounts || [];
+
+// Clans to choose from: your Clan Corner clans, plus any clan a saved account is already in (e.g. while signed out).
+function clanChoices() {
+  const list = (ccAcct?.signedIn ? ccAcct.clans : []).map((c) => ({ id: c.id, name: c.name, accounts: c.accounts || [] }));
+  for (const a of savedAccounts()) {
+    if (a.clan_id && !list.some((c) => c.id === a.clan_id)) list.push({ id: a.clan_id, name: a.clan_name || `Clan ${a.clan_id}`, accounts: [] });
+  }
+  return list;
+}
+
+// Linked game accounts in a clan (yours, verified on Clan Corner), plus the one this account already has.
+function gameChoices(clanId, current) {
+  const c = clanChoices().find((x) => x.id === clanId);
+  const list = (c?.accounts || []).map((g) => ({ id: g.id, name: g.name }));
+  if (current?.game_account_id && current.clan_id === clanId && !list.some((g) => g.id === current.game_account_id)) {
+    list.push({ id: current.game_account_id, name: current.game_account_name || 'Linked account' });
+  }
+  return list;
+}
+
+function fillClanSelect(sel, clanId) {
+  sel.innerHTML = '';
+  sel.add(new Option('No clan', '0'));
+  for (const c of clanChoices()) sel.add(new Option(c.name, String(c.id)));
+  sel.value = String(clanId || 0);
+  if (sel.value !== String(clanId || 0)) sel.value = '0';
+}
+
+// slot: the saved account being edited (its own pairing isn't shown as "used").
+function fillGameSelect(sel, clanId, current, slot, usedBy) {
+  sel.innerHTML = '';
+  sel.add(new Option(clanId ? 'Not linked' : 'Pick a clan first', '0'));
+  for (const g of gameChoices(clanId, current)) {
+    const other = usedBy(g.id, slot);
+    sel.add(new Option(g.name + (other ? `  — now with ${other}` : ''), String(g.id)));
+  }
+  sel.disabled = !clanId || sel.options.length < 2;
+  sel.value = String(current?.clan_id === clanId ? current?.game_account_id || 0 : 0);
+  if (!sel.value) sel.value = '0';
+}
+
+const usedInSaved = (gameId, slot) => savedAccounts().find((a) => a.game_account_id === gameId && a.slot !== slot)?.name;
+
+// Shows the clan and linked account of whichever saved account the form is about.
+function acctShowLinks(a) {
+  const clanId = a ? a.clan_id : (ccAcct?.signedIn ? ccAcct.clan : 0);
+  fillClanSelect(acctClan, clanId);
+  const slot = a ? a.slot : -1;
+  fillGameSelect(acctGame, Number(acctClan.value), a, slot, usedInSaved);
+  acctLastGameName = a?.game_account_name || '';
+}
+
+function acctFormSlot() { return acctPick.value === '' ? acctOwnSlot : Number(acctPick.value); }
+
+function acctCcNote() {
+  const note = $('#acct-cc-note');
+  if (!ccAcct?.signedIn) {
+    note.innerHTML = 'Sign in to Clan Corner (top of the left bar) to pick your clans and linked game accounts.';
+  } else if (clanChoices().length && !clanChoices().some((c) => c.accounts.length)) {
+    note.innerHTML = 'No linked game accounts yet: add them on Clan Corner in Account settings → My game accounts.';
+  } else note.innerHTML = '';
+  note.hidden = !note.innerHTML;
+}
 
 listen('rename-tab', (e) => {
   acctEditing = e.payload.id;
   acctOwnSlot = e.payload.slot ?? 0;
-  // Dropdown: keep this tab's own login, or switch it to a saved account.
+  // Login dropdown: keep this tab's own login, or switch it to a saved account.
   acctPick.innerHTML = '';
   const own = savedAccounts().find((a) => a.slot === acctOwnSlot);
+  $('#acct-title').textContent = own ? 'Edit saved account' : 'Save account';
   acctPick.add(new Option(own ? `${own.name} (this tab's login)` : "This tab's current login", ''));
   for (const a of savedAccounts()) {
     if (a.slot === acctOwnSlot) continue;
@@ -412,22 +514,57 @@ listen('rename-tab', (e) => {
   }
   acctPick.value = '';
   acctName.value = e.payload.name || own?.name || '';
+  acctShowLinks(own);
+  acctCcNote();
   acctModal.hidden = false;
   invoke('set_overlay', { open: true });
   setTimeout(() => acctName.focus(), 0);
 });
 
+// Fresh clans and linked accounts arrived while the box is open (it asks for them when opening).
+function acctRefreshLinks() {
+  if (acctModal.hidden) return;
+  const clan = Number(acctClan.value), game = Number(acctGame.value);
+  fillClanSelect(acctClan, clan);
+  const a = savedAccounts().find((x) => x.slot === acctFormSlot());
+  const cur = { clan_id: clan, game_account_id: game, game_account_name: acctGame.selectedOptions[0]?.text || '' };
+  fillGameSelect(acctGame, Number(acctClan.value), game ? cur : a, a ? a.slot : -1, usedInSaved);
+  acctCcNote();
+}
+
 acctPick.addEventListener('change', () => {
   const a = savedAccounts().find((x) => String(x.slot) === acctPick.value);
   const own = savedAccounts().find((x) => x.slot === acctOwnSlot);
   acctName.value = a ? a.name : (own?.name || acctName.value);
+  acctShowLinks(a || own);
 });
 
-// Typing the name of a saved account selects it.
+acctClan.addEventListener('change', () => {
+  const a = savedAccounts().find((x) => x.slot === acctFormSlot());
+  fillGameSelect(acctGame, Number(acctClan.value), a, a ? a.slot : -1, usedInSaved);
+  acctMatchName();
+});
+
+// Picking a linked account names the saved account after it (unless you typed your own name).
+acctGame.addEventListener('change', () => {
+  const g = gameChoices(Number(acctClan.value)).find((x) => String(x.id) === acctGame.value);
+  const typed = acctName.value.trim();
+  if (g && (!typed || typed === acctLastGameName)) acctName.value = g.name;
+  acctLastGameName = g?.name || '';
+});
+
+// Typing a name: a saved account with that name is picked as the login, and a linked account with it is paired.
+function acctMatchName() {
+  const typed = acctName.value.trim().toLowerCase();
+  if (!typed || acctGame.disabled || acctGame.value !== '0') return;
+  const g = gameChoices(Number(acctClan.value)).find((x) => x.name.toLowerCase() === typed);
+  if (g) { acctGame.value = String(g.id); acctLastGameName = g.name; }
+}
 acctName.addEventListener('input', () => {
   const typed = acctName.value.trim().toLowerCase();
   const a = savedAccounts().find((x) => x.slot !== acctOwnSlot && x.name.toLowerCase() === typed);
   acctPick.value = a ? String(a.slot) : '';
+  acctMatchName();
 });
 function closeAcctModal() {
   acctModal.hidden = true;
@@ -436,12 +573,232 @@ function closeAcctModal() {
 $('#acct-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const slot = acctPick.value === '' ? null : Number(acctPick.value);
-  await invoke('rename_tab', { id: acctEditing, name: acctName.value, slot });
+  const clanId = Number(acctClan.value) || 0;
+  const gameId = clanId ? Number(acctGame.value) || 0 : 0;
+  const links = {
+    clanId,
+    clanName: clanId ? acctClan.selectedOptions[0]?.text || '' : '',
+    gameAccountId: gameId,
+    gameAccountName: gameId ? (gameChoices(clanId, savedAccounts().find((x) => x.slot === acctFormSlot())).find((g) => g.id === gameId)?.name || '') : '',
+  };
+  await invoke('save_account', { id: acctEditing, name: acctName.value, slot, links });
   closeAcctModal();
 });
 $('#acct-cancel').addEventListener('click', closeAcctModal);
 acctModal.addEventListener('click', (e) => { if (e.target === acctModal) closeAcctModal(); });
 acctModal.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeAcctModal(); });
+
+// ---------- Manage saved accounts: order, clan groups, linked accounts, names ----------
+const mgrModal = $('#mgr-modal');
+const mgrList = $('#mgr-list');
+let mgr = null;   // { accounts: [...copies], groups: [clan ids, 0 last] }
+
+function mgrClanName(id) {
+  if (!id) return 'No clan';
+  return clanChoices().find((c) => c.id === id)?.name || mgr.accounts.find((a) => a.clan_id === id)?.clan_name || `Clan ${id}`;
+}
+
+listen('manage-accounts', () => {
+  const accounts = savedAccounts().map((a) => ({ ...a }));
+  // Clan groups: your order first, then your other clans, then clans only saved accounts know; "No clan" last.
+  const groups = [];
+  const add = (id) => { if (id && !groups.includes(id)) groups.push(id); };
+  (state.settings.clan_order || []).forEach(add);
+  clanChoices().forEach((c) => add(c.id));
+  accounts.forEach((a) => add(a.clan_id));
+  groups.push(0);
+  mgr = { accounts, groups };
+  $('#mgr-note').textContent = ccAcct?.signedIn ? '' : 'Sign in to Clan Corner to group by your clans and pair linked accounts.';
+  renderMgr();
+  mgrModal.hidden = false;
+  invoke('set_overlay', { open: true });
+});
+
+function mgrUsedBy(gameId, slot) { return mgr.accounts.find((a) => a.game_account_id === gameId && a.slot !== slot)?.name; }
+
+function renderMgr() {
+  mgrList.innerHTML = '';
+  mgr.groups.forEach((gid, gi) => {
+    const list = mgr.accounts.filter((a) => (a.clan_id || 0) === gid);
+    if (gid === 0 && !list.length && mgr.groups.length > 1) return;
+    const box = document.createElement('div');
+    box.className = 'mgr-group';
+    box.dataset.clan = gid;
+    const head = document.createElement('div');
+    head.className = 'mgr-head';
+    head.innerHTML = `<span class="mgr-clan">${escapeHtml(mgrClanName(gid))}</span><span class="mgr-count">${list.length}</span>`;
+    if (gid !== 0) {
+      const moves = document.createElement('span');
+      moves.className = 'mgr-moves';
+      moves.innerHTML = `<button type="button" title="Move this clan up" ${gi === 0 ? 'disabled' : ''}>▲</button>` +
+        `<button type="button" title="Move this clan down" ${mgr.groups[gi + 1] ? '' : 'disabled'}>▼</button>`;
+      const [up, down] = moves.querySelectorAll('button');
+      up.onclick = () => mgrMoveGroup(gi, -1);
+      down.onclick = () => mgrMoveGroup(gi, 1);
+      head.appendChild(moves);
+    }
+    box.appendChild(head);
+    if (!list.length) {
+      const empty = document.createElement('div');
+      empty.className = 'mgr-empty';
+      empty.textContent = 'Drag an account here';
+      box.appendChild(empty);
+    }
+    list.forEach((a) => box.appendChild(mgrRow(a, list)));
+    mgrList.appendChild(box);
+  });
+}
+
+let mgrDrag = null;   // { a, row, ghost, dx, dy, target: { gid, ref, before } }
+
+function mgrStartDrag(e, a, row) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  const r = row.getBoundingClientRect();
+  const ghost = row.cloneNode(true);
+  ghost.classList.add('mgr-ghost');
+  ghost.style.width = r.width + 'px';
+  ghost.querySelector('.mgr-name').value = a.name;
+  document.body.appendChild(ghost);
+  row.classList.add('dragging');
+  mgrDrag = { a, row, ghost, dx: e.clientX - r.left, dy: e.clientY - r.top, target: null };
+  mgrMoveDrag(e);
+  document.addEventListener('pointermove', mgrMoveDrag);
+  document.addEventListener('pointerup', mgrEndDrag);
+  document.addEventListener('pointercancel', mgrEndDrag);
+}
+
+function mgrClearMarks() {
+  mgrList.querySelectorAll('.drop, .before, .after').forEach((x) => x.classList.remove('drop', 'before', 'after'));
+}
+
+function mgrMoveDrag(e) {
+  const d = mgrDrag;
+  if (!d) return;
+  d.ghost.style.left = (e.clientX - d.dx) + 'px';
+  d.ghost.style.top = (e.clientY - d.dy) + 'px';
+  // Near the top or bottom of the list: scroll it.
+  const lr = mgrList.getBoundingClientRect();
+  if (e.clientY < lr.top + 30) mgrList.scrollTop -= 12;
+  else if (e.clientY > lr.bottom - 30) mgrList.scrollTop += 12;
+  mgrClearMarks();
+  d.target = null;
+  d.ghost.hidden = true;   // see what's under the mouse, not the ghost
+  const under = document.elementFromPoint(e.clientX, e.clientY);
+  d.ghost.hidden = false;
+  const box = under?.closest('.mgr-group');
+  if (!box || !mgrList.contains(box)) return;
+  const gid = Number(box.dataset.clan);
+  const row = under.closest('.mgr-row');
+  if (row && row !== d.row && row.mgrAccount) {
+    const r = row.getBoundingClientRect();
+    const before = e.clientY < r.top + r.height / 2;
+    row.classList.add(before ? 'before' : 'after');
+    d.target = { gid, ref: row.mgrAccount, before };
+  } else if (!row) {
+    // On the group but not on an account: the end of that group.
+    box.classList.add('drop');
+    d.target = { gid, ref: null, before: false };
+  }
+}
+
+function mgrEndDrag() {
+  const d = mgrDrag;
+  document.removeEventListener('pointermove', mgrMoveDrag);
+  document.removeEventListener('pointerup', mgrEndDrag);
+  document.removeEventListener('pointercancel', mgrEndDrag);
+  if (!d) return;
+  mgrDrag = null;
+  d.ghost.remove();
+  d.row.classList.remove('dragging');
+  mgrClearMarks();
+  if (d.target) mgrPlace(d.a, d.target.gid, d.target.ref, d.target.before);
+}
+
+function mgrRow(a, list) {
+  const row = document.createElement('div');
+  row.className = 'mgr-row';
+  row.mgrAccount = a;
+  const open = state.tabs.some((t) => t.account === a.slot);
+  row.innerHTML = `<span class="mgr-grip" title="Drag to reorder or move to another clan">⠿</span>
+    <input class="mgr-name" maxlength="40" spellcheck="false" title="Name">
+    <select class="mgr-game" title="Linked game account"></select>
+    <span class="mgr-open" title="Open in a tab">${open ? 'open' : ''}</span>
+    <span class="mgr-moves"><button type="button" title="Up">▲</button><button type="button" title="Down">▼</button></span>
+    <button type="button" class="mgr-forget" title="Forget this account (its login is deleted once no tab uses it)">✕</button>`;
+  const name = row.querySelector('.mgr-name');
+  name.value = a.name;
+  name.oninput = () => { a.name = name.value; };
+  const game = row.querySelector('.mgr-game');
+  fillGameSelect(game, a.clan_id || 0, a, a.slot, mgrUsedBy);
+  game.onchange = () => {
+    const id = Number(game.value) || 0;
+    const g = gameChoices(a.clan_id, a).find((x) => x.id === id);
+    // One saved account per linked account: take it off the other one.
+    if (id) mgr.accounts.forEach((o) => { if (o !== a && o.game_account_id === id) { o.game_account_id = 0; o.game_account_name = ''; } });
+    a.game_account_id = id;
+    a.game_account_name = g?.name || '';
+    renderMgr();
+  };
+  const [up, down] = row.querySelectorAll('.mgr-moves button');
+  const i = list.indexOf(a);
+  up.disabled = i === 0;
+  down.disabled = i === list.length - 1;
+  up.onclick = () => mgrPlace(a, a.clan_id || 0, list[i - 1], true);
+  down.onclick = () => mgrPlace(a, a.clan_id || 0, list[i + 1], false);
+  row.querySelector('.mgr-forget').onclick = () => {
+    mgr.accounts.splice(mgr.accounts.indexOf(a), 1);
+    $('#mgr-note').textContent = `${a.name} will be forgotten when you save.`;
+    renderMgr();
+  };
+  // Drag by the ⠿ handle (follows the mouse, like dragging tabs: Windows drag-and-drop belongs to Respawn's window).
+  row.querySelector('.mgr-grip').addEventListener('pointerdown', (e) => mgrStartDrag(e, a, row));
+  return row;
+}
+
+// Moves account `a` into clan group `gid`, before/after account `ref` (or to the end of the group).
+function mgrPlace(a, gid, ref, before) {
+  if (!a || ref === a) return;
+  if ((a.clan_id || 0) !== gid) {
+    // A linked account belongs to one clan: moving to another clan unpairs it.
+    a.clan_id = gid;
+    a.clan_name = gid ? mgrClanName(gid) : '';
+    a.game_account_id = 0;
+    a.game_account_name = '';
+  }
+  mgr.accounts.splice(mgr.accounts.indexOf(a), 1);
+  let at;
+  if (ref) {
+    at = mgr.accounts.indexOf(ref) + (before ? 0 : 1);
+  } else {
+    const last = mgr.accounts.map((x, k) => ((x.clan_id || 0) === gid ? k : -1)).filter((k) => k >= 0).pop();
+    at = last === undefined ? mgr.accounts.length : last + 1;
+  }
+  mgr.accounts.splice(at, 0, a);
+  renderMgr();
+}
+
+function mgrMoveGroup(i, step) {
+  const j = i + step;
+  if (j < 0 || !mgr.groups[j]) return;   // "No clan" (0) always stays last
+  [mgr.groups[i], mgr.groups[j]] = [mgr.groups[j], mgr.groups[i]];
+  renderMgr();
+}
+
+function closeMgr() {
+  mgrModal.hidden = true;
+  mgr = null;
+  invoke('set_overlay', { open: false });
+}
+$('#mgr-cancel').addEventListener('click', closeMgr);
+mgrModal.addEventListener('click', (e) => { if (e.target === mgrModal) closeMgr(); });
+mgrModal.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMgr(); });
+$('#mgr-save').addEventListener('click', async () => {
+  // The list in group order: that's the order Accounts ▾ shows.
+  const ordered = mgr.groups.flatMap((gid) => mgr.accounts.filter((a) => (a.clan_id || 0) === gid));
+  await invoke('save_accounts_layout', { accounts: ordered, clanOrder: mgr.groups.filter((g) => g !== 0) });
+  closeMgr();
+});
 
 // ---------- Accounts ▾ ----------
 $('#accounts-btn').addEventListener('click', () => invoke('accounts_menu'));
@@ -451,6 +808,103 @@ function renderAccountsLabel() {
   const acc = savedAccounts().find((a) => t && a.slot === t.account);
   $('#accounts-label').textContent = t?.name || acc?.name || 'Accounts';
 }
+
+// ---------- Clan Corner account ----------
+// Signed in with the same account as clancorner.com. The menu is native (drawn above web pages), built in Rust.
+const CC_PERSON = $('#cc-avatar').innerHTML;
+let ccLastCheck = 0;
+let ccAcct = null;   // the Clan Corner account as last read (clans and linked game accounts, for the account boxes)
+
+function renderCc(a) {
+  if (!a) return;
+  ccAcct = a;
+  if (typeof acctRefreshLinks === 'function') acctRefreshLinks();
+  if (mgr) renderMgr();
+  const name = a.signedIn ? (a.gameName || a.username) : '';
+  const btn = $('#cc-btn');
+  const av = $('#cc-avatar');
+  btn.classList.toggle('signed-in', !!a.signedIn);
+  const clan = a.clans?.find((c) => c.id === a.clan);
+  btn.classList.toggle('offline', !!a.offline);
+  $('#cc-label').textContent = a.signedIn ? name : 'Sign in';
+  btn.title = !a.signedIn ? 'Clan Corner: sign in with the same account as clancorner.com'
+    : `Clan Corner: ${name}${a.username !== name ? ` (${a.username})` : ''}` + (clan ? `\nClan: ${clan.name}` : '')
+      + (a.offline ? '\nCan\'t reach Clan Corner right now' : '') + '\nClick for your account, clan and sign out';
+  if (a.signedIn && a.avatar) {
+    av.innerHTML = '';
+    const img = document.createElement('img');
+    img.alt = '';
+    img.src = a.avatar;
+    img.onerror = () => { av.textContent = initials(name); };
+    av.appendChild(img);
+  } else if (a.signedIn) {
+    av.textContent = initials(name);
+  } else {
+    av.innerHTML = CC_PERSON;
+  }
+}
+
+function initials(name) {
+  const parts = String(name || '?').replace(/@.*/, '').split(/[\s._-]+/).filter(Boolean);
+  return ((parts[0]?.[0] || '?') + (parts.length > 1 ? parts[1][0] : '')).toUpperCase();
+}
+
+function checkCc() {
+  ccLastCheck = Date.now();
+  invoke('cc_account').then(renderCc).catch(() => {});
+}
+
+listen('cc-account', (e) => renderCc(e.payload));
+$('#cc-btn').addEventListener('click', () => invoke('cc_menu'));
+checkCc();
+// Catch a sign-out made on the website (or a new picture) when Respawn comes back to the front, at most every 5 minutes.
+window.addEventListener('focus', () => { if (Date.now() - ccLastCheck > 5 * 60 * 1000) checkCc(); });
+
+// ---------- sidebar panel width: drag the strip between the panel and the page ----------
+// Must match main.rs: RAIL, GRIP, PANEL_MIN, PAGE_MIN and fit_panel().
+const RAIL_W = 52, GRIP_W = 6, PANEL_MIN = 280, PAGE_MIN = 360;
+const fitPanel = (w) => Math.max(Math.min(PANEL_MIN, w), Math.min(w, window.innerWidth - RAIL_W - GRIP_W - PAGE_MIN));
+const grip = $('#panel-grip');
+const dragView = $('#panel-drag');
+let panelDrag = null;
+
+function renderGrip() {
+  const show = !!(state && state.sidebar && !state.fullscreen && !panelDrag);
+  grip.hidden = !show;
+  if (show) grip.style.left = (RAIL_W + fitPanel(state.panel_width)) + 'px';
+}
+window.addEventListener('resize', renderGrip);
+
+function dragTo(x) {
+  panelDrag.width = Math.round(Math.max(PANEL_MIN, fitPanel(x - RAIL_W)));
+  $('.pd-panel').style.width = panelDrag.width + 'px';
+  $('#pd-size').textContent = panelDrag.width + ' px';
+}
+
+grip.addEventListener('pointerdown', (e) => {
+  if (!state?.sidebar) return;
+  e.preventDefault();
+  panelDrag = { panel: state.sidebar, width: fitPanel(state.panel_width) };
+  // The pages are hidden while dragging (they'd swallow the mouse), and come back at the new size.
+  invoke('set_overlay', { open: true });
+  grip.hidden = true;
+  dragView.hidden = false;
+  dragTo(e.clientX);
+  dragView.setPointerCapture?.(e.pointerId);
+});
+dragView.addEventListener('pointermove', (e) => { if (panelDrag) dragTo(e.clientX); });
+const endPanelDrag = async () => {
+  if (!panelDrag) return;
+  const { panel, width } = panelDrag;
+  panelDrag = null;
+  dragView.hidden = true;
+  await invoke('set_panel_width', { panel, width });
+  await invoke('set_overlay', { open: false });
+  renderGrip();
+};
+dragView.addEventListener('pointerup', endPanelDrag);
+dragView.addEventListener('pointercancel', endPanelDrag);
+dragView.addEventListener('lostpointercapture', endPanelDrag);
 
 // ---------- settings ----------
 const modal = $('#settings');

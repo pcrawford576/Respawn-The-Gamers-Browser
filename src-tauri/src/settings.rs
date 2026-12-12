@@ -11,6 +11,12 @@ pub struct SavedAccount {
     pub name: String,
     /// Page to open it on (last page the account's tab was on).
     pub url: String,
+    /// Clan Corner clan it's grouped under (0 = no clan), and that clan's name (kept for when signed out).
+    pub clan_id: i64,
+    pub clan_name: String,
+    /// The Clan Corner linked game account it's paired with (0 = none), and that account's name.
+    pub game_account_id: i64,
+    pub game_account_name: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -67,6 +73,16 @@ pub struct Settings {
     pub last_seen_version: String,
     /// Auto clicker: milliseconds between left clicks.
     pub autoclick_ms: u64,
+    /// Clan Corner website the toolbar's Clan Corner account signs in to.
+    pub clan_corner_url: String,
+    /// Clan the Clan Corner sidebar shows (0 = your first clan).
+    pub clan_corner_clan: i64,
+    /// Width you dragged each sidebar panel to (logical pixels), by panel id.
+    pub panel_widths: std::collections::BTreeMap<String, f64>,
+    /// Order of the clan groups in the saved accounts list (clan ids; clans not listed come after).
+    pub clan_order: Vec<i64>,
+    /// The tab strip shows every tab instead of only the clan of the tab you're on.
+    pub tabs_all: bool,
 }
 
 impl Default for Settings {
@@ -96,6 +112,11 @@ impl Default for Settings {
             keybinds: crate::keys::defaults(),
             last_seen_version: String::new(),
             autoclick_ms: 100,
+            clan_corner_url: crate::clancorner::DEFAULT_SITE.into(),
+            clan_corner_clan: 0,
+            panel_widths: Default::default(),
+            clan_order: vec![],
+            tabs_all: false,
         }
     }
 }
@@ -139,4 +160,52 @@ pub fn search_url(engine: &str, query: &str) -> String {
         "brave" => format!("https://search.brave.com/search?q={q}"),
         _ => format!("https://duckduckgo.com/?q={q}"),
     }
+}
+
+/// Saved accounts by clan group, in your order: clan groups as in `clan_order` (then in the order they first appear),
+/// accounts in list order, and accounts without a clan last. (clan id, clan name, accounts)
+pub fn account_groups(s: &Settings) -> Vec<(i64, String, Vec<SavedAccount>)> {
+    let mut ids: Vec<i64> = s.clan_order.iter().copied().filter(|id| s.saved_accounts.iter().any(|a| a.clan_id == *id)).collect();
+    for a in &s.saved_accounts {
+        if a.clan_id != 0 && !ids.contains(&a.clan_id) {
+            ids.push(a.clan_id);
+        }
+    }
+    let mut groups: Vec<(i64, String, Vec<SavedAccount>)> = ids
+        .into_iter()
+        .map(|id| {
+            let list: Vec<SavedAccount> = s.saved_accounts.iter().filter(|a| a.clan_id == id).cloned().collect();
+            let name = list.iter().map(|a| a.clan_name.clone()).find(|n| !n.is_empty()).unwrap_or_else(|| format!("Clan {id}"));
+            (id, name, list)
+        })
+        .collect();
+    let none: Vec<SavedAccount> = s.saved_accounts.iter().filter(|a| a.clan_id == 0).cloned().collect();
+    if !none.is_empty() {
+        groups.push((0, String::new(), none));
+    }
+    groups
+}
+
+/// The clan group a tab belongs to: its saved account's clan, or 0 (Other tabs: no clan, or not a saved account).
+pub fn tab_group(s: &Settings, account: u32) -> i64 {
+    s.saved_accounts.iter().find(|a| a.slot == account).map(|a| a.clan_id).unwrap_or(0)
+}
+
+/// A clan group's name (from its saved accounts), or "Other tabs" for group 0.
+pub fn group_name(s: &Settings, id: i64) -> String {
+    if id == 0 {
+        return "Other tabs".into();
+    }
+    s.saved_accounts
+        .iter()
+        .find(|a| a.clan_id == id && !a.clan_name.is_empty())
+        .map(|a| a.clan_name.clone())
+        .unwrap_or_else(|| format!("Clan {id}"))
+}
+
+/// Clan groups in your order (Manage saved accounts), then any others, with Other tabs last.
+pub fn group_order(s: &Settings) -> Vec<i64> {
+    let mut ids: Vec<i64> = account_groups(s).into_iter().map(|(id, _, _)| id).filter(|id| *id != 0).collect();
+    ids.push(0);
+    ids
 }

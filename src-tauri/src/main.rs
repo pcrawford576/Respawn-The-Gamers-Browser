@@ -4,6 +4,7 @@
 mod adblock;
 mod autoclick;
 mod capture;
+mod clancorner;
 mod discord;
 mod history;
 mod keys;
@@ -27,7 +28,11 @@ use tauri_plugin_global_shortcut::ShortcutState;
 // Layout of the browser chrome, in logical pixels. Must match ui/style.css.
 const TOP: f64 = 84.0; // tab strip (38) + toolbar (46)
 const RAIL: f64 = 52.0; // left icon rail
-const PANEL: f64 = 400.0; // sidebar panel width
+const PANEL: f64 = 400.0; // sidebar panel width (default)
+const GRIP: f64 = 6.0; // drag strip between the sidebar panel and the page (drawn by ui/style.css)
+const PANEL_MIN: f64 = 280.0;
+/// The page beside an open panel keeps at least this much room.
+const PAGE_MIN: f64 = 360.0;
 const STATUS: f64 = 26.0; // bottom status bar
 
 /// Sidebar panels: (id, url). Mobile/compact pages fit the narrow panel best.
@@ -101,18 +106,45 @@ struct TabInfo {
     pinned: bool,
     account: u32,
     name: Option<String>,
+    /// Clan group (its saved account's Clan Corner clan; 0 = Other tabs).
+    group: i64,
+}
+
+/// A clan group in the tab strip's clan picker.
+#[derive(Serialize, Clone)]
+struct GroupInfo {
+    id: i64,
+    name: String,
+    /// Open tabs in it.
+    tabs: usize,
 }
 
 #[derive(Serialize, Clone)]
 struct Snapshot {
     tabs: Vec<TabInfo>,
+    /// Clan groups (in your order, Other tabs last) and the one the tab strip shows (the active tab's).
+    groups: Vec<GroupInfo>,
+    group: i64,
     active: Option<u32>,
     sidebar: Option<String>,
     game_mode: bool,
     fullscreen: bool,
     adblock_active: bool,
     autoclick: bool,
+    /// Width of the open sidebar panel (before fitting it to the window).
+    panel_width: f64,
     settings: Settings,
+}
+
+/// Width the given sidebar panel should be: the one you dragged it to, or its default.
+fn panel_width(b: &Browser, panel: &str) -> f64 {
+    let default = if panel.starts_with("cc-") { clancorner::PANEL_WIDTH } else { PANEL };
+    b.settings.panel_widths.get(panel).copied().unwrap_or(default).max(PANEL_MIN)
+}
+
+/// Fits a panel width to the window, leaving the page beside it at least PAGE_MIN wide.
+fn fit_panel(width: f64, window_w: f64, rail: f64) -> f64 {
+    width.min(window_w - rail - GRIP - PAGE_MIN).max(PANEL_MIN.min(width))
 }
 
 fn snapshot(b: &Browser) -> Snapshot {
@@ -129,14 +161,29 @@ fn snapshot(b: &Browser) -> Snapshot {
                 pinned: t.pinned,
                 account: t.account,
                 name: t.name.clone(),
+                group: settings::tab_group(&b.settings, t.account),
             })
             .collect(),
+        groups: settings::group_order(&b.settings)
+            .into_iter()
+            .map(|id| GroupInfo {
+                id,
+                name: settings::group_name(&b.settings, id),
+                tabs: b.tabs.iter().filter(|t| settings::tab_group(&b.settings, t.account) == id).count(),
+            })
+            .collect(),
+        group: b
+            .active
+            .and_then(|a| b.tabs.iter().find(|t| t.id == a))
+            .map(|t| settings::tab_group(&b.settings, t.account))
+            .unwrap_or(0),
         active: b.active,
         sidebar: b.sidebar.clone(),
         game_mode: b.game_mode,
         fullscreen: b.fullscreen,
         adblock_active: adblock::enabled(),
         autoclick: autoclick::running(),
+        panel_width: b.sidebar.as_deref().map(|p| panel_width(b, p)).unwrap_or(PANEL),
         settings: b.settings.clone(),
     }
 }
@@ -149,6 +196,8 @@ pub fn emit_state(app: &AppHandle) {
         snapshot(&b)
     };
     let _ = app.emit("state", snap);
+    // The Clan Corner sidebar follows the account tab you're on.
+    clancorner::follow_active(app);
 }
 
 fn update_tab(app: &AppHandle, id: u32, f: impl FnOnce(&mut Tab)) {
@@ -168,10 +217,11 @@ fn update_tab(app: &AppHandle, id: u32, f: impl FnOnce(&mut Tab)) {
 /// Positions the active tab and open sidebar panel; hides everything else
 /// (hidden WebView2 instances are throttled by Chromium, saving CPU/GPU).
 fn relayout(app: &AppHandle) {
-    let (active, sidebar, overlay, full) = {
+    let (active, sidebar, overlay, full, wanted) = {
         let st = app.state::<Mutex<Browser>>();
         let b = st.lock().unwrap();
-        (b.active, b.sidebar.clone(), b.overlay, b.fullscreen)
+        let wanted = b.sidebar.as_deref().map(|p| panel_width(&b, p)).unwrap_or(PANEL);
+        (b.active, b.sidebar.clone(), b.overlay, b.fullscreen, wanted)
     };
     let Some(win) = app.get_window("main") else { return };
     let (Ok(size), Ok(scale)) = (win.inner_size(), win.scale_factor()) else { return };
@@ -180,7 +230,9 @@ fn relayout(app: &AppHandle) {
     // Full-screen game view: no bars, no sidebar; the page gets every pixel.
     let sidebar = if full { None } else { sidebar };
     let (top, status, rail) = if full { (0.0, 0.0, 0.0) } else { (TOP, STATUS, RAIL) };
-    let cx = rail + if sidebar.is_some() { PANEL } else { 0.0 };
+    // The panel sits beside the page (it never covers the game), with a drag strip between them.
+    let pw = fit_panel(wanted, size.width, rail);
+    let cx = rail + if sidebar.is_some() { pw + GRIP } else { 0.0 };
     let ch = (size.height - top - status).max(50.0);
     let cw = (size.width - cx).max(100.0);
 
@@ -202,7 +254,7 @@ fn relayout(app: &AppHandle) {
         } else if let Some(panel) = label.strip_prefix("side-") {
             if sidebar.as_deref() == Some(panel) && !overlay {
                 let _ = wv.set_position(LogicalPosition::new(RAIL, TOP));
-                let _ = wv.set_size(LogicalSize::new(PANEL, ch));
+                let _ = wv.set_size(LogicalSize::new(pw, ch));
                 let _ = wv.show();
                 wv2::set_hibernate(&wv, false);
             } else {
@@ -406,12 +458,20 @@ fn cycle_tab(app: &AppHandle, step: i32) {
     let next = {
         let st = app.state::<Mutex<Browser>>();
         let b = st.lock().unwrap();
-        let n = b.tabs.len() as i32;
+        // Only the tabs the strip shows: the active tab's clan (or every tab with "Show all tabs").
+        let group = b.active.and_then(|a| b.tabs.iter().find(|t| t.id == a)).map(|t| settings::tab_group(&b.settings, t.account));
+        let shown: Vec<u32> = b
+            .tabs
+            .iter()
+            .filter(|t| b.settings.tabs_all || Some(settings::tab_group(&b.settings, t.account)) == group)
+            .map(|t| t.id)
+            .collect();
+        let n = shown.len() as i32;
         if n < 2 {
             return;
         }
-        let i = b.tabs.iter().position(|t| Some(t.id) == b.active).unwrap_or(0) as i32;
-        b.tabs[(i + step).rem_euclid(n) as usize].id
+        let i = shown.iter().position(|id| Some(*id) == b.active).unwrap_or(0) as i32;
+        shown[(i + step).rem_euclid(n) as usize]
     };
     do_activate_tab(app, next);
     // Give the new tab keyboard focus so the next Q/W press reaches it.
@@ -542,9 +602,12 @@ fn spawn_tab_webview(app: &AppHandle, id: u32, url: &str) {
 }
 
 /// Sites a sidebar panel may navigate within (including their sign-in pages).
-fn panel_allows(panel: &str, u: &Url) -> bool {
+fn panel_allows(panel: &str, u: &Url, site_host: Option<&str>) -> bool {
     let Some(host) = u.host_str() else { return true };
+    let site: Vec<&str> = site_host.into_iter().chain(["discord.com"]).collect();
     let own: &[&str] = match panel {
+        // Clan Corner: its own website, plus Discord for "Sign in with Discord".
+        p if p.starts_with("cc-") => &site[..],
         "discord" => &["discord.com", "discordapp.com", "discord.gg", "hcaptcha.com"],
         "twitch" => &["twitch.tv"],
         "youtube" => &["youtube.com", "youtu.be"],
@@ -562,9 +625,15 @@ fn ensure_panel(app: &AppHandle, panel: &str) {
     if app.get_webview(&label).is_some() {
         return;
     }
-    let Some(url) = PANELS.iter().find(|(p, _)| *p == panel).and_then(|(_, u)| Url::parse(u).ok()) else {
+    let start = if panel.starts_with("cc-") {
+        clancorner::panel_url(app, panel)
+    } else {
+        PANELS.iter().find(|(p, _)| *p == panel).map(|(_, u)| u.to_string())
+    };
+    let Some(url) = start.and_then(|u| Url::parse(&u).ok()) else {
         return;
     };
+    let site_host = panel.starts_with("cc-").then(|| url.host_str().unwrap_or_default().to_string());
     let Some(win) = app.get_window("main") else { return };
     let (a, a2) = (app.clone(), app.clone());
     let src = label.clone();
@@ -574,6 +643,10 @@ fn ensure_panel(app: &AppHandle, panel: &str) {
         .initialization_script(LINK_MENU_JS);
     let binds = app.state::<Mutex<Browser>>().lock().unwrap().settings.keybinds.clone();
     builder = builder.initialization_script(keys::page_script(&binds));
+    if panel.starts_with("cc-") {
+        // Clan Corner: the website switches to its compact sidebar layout (rs-panel.css).
+        builder = builder.initialization_script(clancorner::PANEL_JS);
+    }
     if panel == "discord" {
         // Sidebar shows servers + channels; picking a channel shows it in the chat tab.
         builder = builder.initialization_script(discord::script("panel"));
@@ -598,7 +671,7 @@ fn ensure_panel(app: &AppHandle, panel: &str) {
             }
             // The panel stays on its own site (switching Discord servers and
             // channels happens right here). Links to other websites open as a tab.
-            if !panel_allows(&panel_id, u) {
+            if !panel_allows(&panel_id, u, site_host.as_deref()) {
                 let a = a.clone();
                 let target = u.to_string();
                 tauri::async_runtime::spawn(async move {
@@ -893,6 +966,11 @@ async fn nav_action(app: AppHandle, webview: Webview, action: String) -> Result<
 #[tauri::command]
 async fn toggle_sidebar(app: AppHandle, webview: Webview, panel: String) -> Result<(), String> {
     guard(&webview)?;
+    // Clan Corner pages need the account: sign in first, then the panel opens.
+    if clancorner::needs_sign_in(&app, &panel) {
+        clancorner::sign_in_then_open(&app, &panel);
+        return Ok(());
+    }
     let open = {
         let st = app.state::<Mutex<Browser>>();
         let mut b = st.lock().unwrap();
@@ -902,6 +980,139 @@ async fn toggle_sidebar(app: AppHandle, webview: Webview, panel: String) -> Resu
     if open {
         ensure_panel(&app, &panel);
     }
+    relayout(&app);
+    emit_state(&app);
+    Ok(())
+}
+
+/// The clan picker at the left of the tab strip: pick a clan to see its account tabs.
+#[tauri::command]
+async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String> {
+    guard(&webview)?;
+    let (groups, current, all) = {
+        let st = app.state::<Mutex<Browser>>();
+        let b = st.lock().unwrap();
+        let current = b.active.and_then(|a| b.tabs.iter().find(|t| t.id == a)).map(|t| settings::tab_group(&b.settings, t.account));
+        let saved = settings::account_groups(&b.settings);
+        let groups: Vec<(i64, String, usize, Vec<settings::SavedAccount>)> = settings::group_order(&b.settings)
+            .into_iter()
+            .map(|id| {
+                let open = b.tabs.iter().filter(|t| settings::tab_group(&b.settings, t.account) == id).count();
+                let closed: Vec<settings::SavedAccount> = saved
+                    .iter()
+                    .filter(|(g, _, _)| *g == id && id != 0)
+                    .flat_map(|(_, _, list)| list.iter().filter(|a| !b.tabs.iter().any(|t| t.account == a.slot)).cloned())
+                    .collect();
+                (id, settings::group_name(&b.settings, id), open, closed)
+            })
+            .filter(|(id, _, open, closed)| *open > 0 || !closed.is_empty() || *id == 0)
+            .collect();
+        (groups, current, b.settings.tabs_all)
+    };
+    let a = app.clone();
+    app.run_on_main_thread(move || {
+        let build = || -> tauri::Result<Menu<tauri::Wry>> {
+            let menu = Menu::new(&a)?;
+            for (id, name, open, closed) in &groups {
+                let label = format!("{name}   ({open} open)");
+                if closed.is_empty() {
+                    menu.append(&CheckMenuItem::with_id(&a, format!("ctab:go:{id}"), label, *open > 0, current == Some(*id), None::<&str>)?)?;
+                } else {
+                    // Accounts saved in this clan but not open: open one from here.
+                    let sub = Submenu::new(&a, label, true)?;
+                    if *open > 0 {
+                        sub.append(&MenuItem::with_id(&a, format!("ctab:go:{id}"), "Show this clan's tabs", true, None::<&str>)?)?;
+                        sub.append(&PredefinedMenuItem::separator(&a)?)?;
+                    }
+                    for acc in closed {
+                        sub.append(&MenuItem::with_id(&a, format!("acct:open:{}", acc.slot), format!("Open {}", acc.name), true, None::<&str>)?)?;
+                    }
+                    menu.append(&sub)?;
+                }
+            }
+            menu.append(&PredefinedMenuItem::separator(&a)?)?;
+            menu.append(&CheckMenuItem::with_id(&a, "ctab:all", "Show all tabs", true, all, None::<&str>)?)?;
+            menu.append(&MenuItem::with_id(&a, "acct:manage", "Manage saved accounts…", true, None::<&str>)?)?;
+            Ok(menu)
+        };
+        if let (Ok(menu), Some(win)) = (build(), a.get_window("main")) {
+            let _ = win.popup_menu(&menu);
+        }
+    })
+    .map_err(|e| e.to_string())
+}
+
+fn handle_clan_tabs_menu(app: &AppHandle, menu_id: &str) {
+    let Some(rest) = menu_id.strip_prefix("ctab:") else { return };
+    let app = app.clone();
+    let rest = rest.to_string();
+    tauri::async_runtime::spawn(async move {
+        if rest == "all" {
+            let s = {
+                let st = app.state::<Mutex<Browser>>();
+                let mut b = st.lock().unwrap();
+                b.settings.tabs_all = !b.settings.tabs_all;
+                b.settings.clone()
+            };
+            settings::save(&app, &s);
+            emit_state(&app);
+        } else if let Some(group) = rest.strip_prefix("go:").and_then(|s| s.parse::<i64>().ok()) {
+            // The clan's most recently used tab.
+            let id = {
+                let st = app.state::<Mutex<Browser>>();
+                let b = st.lock().unwrap();
+                b.tabs
+                    .iter()
+                    .filter(|t| settings::tab_group(&b.settings, t.account) == group)
+                    .max_by_key(|t| t.last_active)
+                    .map(|t| t.id)
+            };
+            if let Some(id) = id {
+                do_activate_tab(&app, id);
+            }
+        }
+    });
+}
+
+/// Opens a sidebar panel (or keeps it open).
+pub fn open_sidebar(app: &AppHandle, panel: &str) {
+    app.state::<Mutex<Browser>>().lock().unwrap().sidebar = Some(panel.to_string());
+    ensure_panel(app, panel);
+    relayout(app);
+    emit_state(app);
+}
+
+/// Closes the sidebar if one of the given panels is showing.
+pub fn close_sidebar_if(app: &AppHandle, f: impl Fn(&str) -> bool) {
+    let closed = {
+        let st = app.state::<Mutex<Browser>>();
+        let mut b = st.lock().unwrap();
+        let hit = b.sidebar.as_deref().is_some_and(&f);
+        if hit {
+            b.sidebar = None;
+        }
+        hit
+    };
+    if closed {
+        relayout(app);
+        emit_state(app);
+    }
+}
+
+/// The sidebar panel was dragged to a new width (saved per panel).
+#[tauri::command]
+async fn set_panel_width(app: AppHandle, webview: Webview, panel: String, width: f64) -> Result<(), String> {
+    guard(&webview)?;
+    if !width.is_finite() {
+        return Ok(());
+    }
+    let s = {
+        let st = app.state::<Mutex<Browser>>();
+        let mut b = st.lock().unwrap();
+        b.settings.panel_widths.insert(panel, width.clamp(PANEL_MIN, 3000.0).round());
+        b.settings.clone()
+    };
+    settings::save(&app, &s);
     relayout(&app);
     emit_state(&app);
     Ok(())
@@ -982,19 +1193,20 @@ async fn move_tab(app: AppHandle, webview: Webview, id: u32, index: usize) -> Re
 #[tauri::command]
 async fn tab_menu(app: AppHandle, webview: Webview, id: u32) -> Result<(), String> {
     guard(&webview)?;
-    let (pinned, others) = {
+    let (pinned, others, saved) = {
         let st = app.state::<Mutex<Browser>>();
         let b = st.lock().unwrap();
         let Some(t) = b.tabs.iter().find(|t| t.id == id) else { return Ok(()) };
-        (t.pinned, b.tabs.len() > 1)
+        (t.pinned, b.tabs.len() > 1, b.settings.saved_accounts.iter().any(|a| a.slot == t.account))
     };
+    let save_label = if saved { "Edit saved account…" } else { "Save account…" };
     let a = app.clone();
     app.run_on_main_thread(move || {
         let build = || -> tauri::Result<Menu<tauri::Wry>> {
             Menu::with_items(
                 &a,
                 &[
-                    &MenuItem::with_id(&a, format!("tab:rename:{id}"), "Rename tab…", true, None::<&str>)?,
+                    &MenuItem::with_id(&a, format!("tab:rename:{id}"), save_label, true, None::<&str>)?,
                     &MenuItem::with_id(&a, format!("tab:dup:{id}"), "Duplicate tab", true, None::<&str>)?,
                     &MenuItem::with_id(&a, format!("tab:reload:{id}"), "Reload", true, None::<&str>)?,
                     &CheckMenuItem::with_id(&a, format!("tab:pin:{id}"), "Keep loaded", true, pinned, None::<&str>)?,
@@ -1035,8 +1247,9 @@ fn handle_tab_menu(app: &AppHandle, menu_id: &str) {
                         .map(|t| (t.name.clone().unwrap_or_default(), t.account))
                         .unwrap_or_default()
                 };
-                // The name is typed (or an account picked) in a box in the browser UI.
+                // Save account: name, clan and linked game account are picked in a box in the browser UI.
                 let _ = app.emit("rename-tab", serde_json::json!({ "id": id, "name": name, "slot": slot }));
+                clancorner::refresh_soon(&app);
             }
             "dup" => duplicate_tab(&app, id),
             "reload" => {
@@ -1069,13 +1282,33 @@ fn handle_tab_menu(app: &AppHandle, menu_id: &str) {
     });
 }
 
-/// Renames one tab (other tabs are not affected) and saves the name as an
-/// account. `slot` = an existing saved account picked from the dropdown: the
-/// tab switches to that account's login.
+/// The Clan Corner clan and linked game account a saved account goes with (0 / "" = none).
+#[derive(serde::Deserialize, Default, Clone)]
+#[serde(default, rename_all = "camelCase")]
+struct AccountLinks {
+    clan_id: i64,
+    clan_name: String,
+    game_account_id: i64,
+    game_account_name: String,
+}
+
+/// "Save account…" on a tab: names the tab, and saves its login as an account in a clan group, paired with a linked
+/// game account. `slot` = an existing saved account picked from the dropdown: the tab switches to that account's login.
 #[tauri::command]
-async fn rename_tab(app: AppHandle, webview: Webview, id: u32, name: String, slot: Option<u32>) -> Result<(), String> {
+async fn save_account(
+    app: AppHandle,
+    webview: Webview,
+    id: u32,
+    name: String,
+    slot: Option<u32>,
+    links: AccountLinks,
+) -> Result<(), String> {
     guard(&webview)?;
-    let name: String = name.trim().chars().take(40).collect();
+    let mut name: String = name.trim().chars().take(40).collect();
+    if name.is_empty() && links.game_account_id != 0 {
+        // No name typed: the linked game account's name.
+        name = links.game_account_name.trim().chars().take(40).collect();
+    }
 
     if let Some(slot) = slot {
         // Already open in another tab? Go there instead of logging in twice.
@@ -1093,32 +1326,105 @@ async fn rename_tab(app: AppHandle, webview: Webview, id: u32, name: String, slo
     }
     update_tab(&app, id, |t| t.name = (!name.is_empty()).then(|| name.clone()));
     if !name.is_empty() {
-        save_account_for_tab(&app, id, &name);
+        save_account_for_tab(&app, id, &name, &links);
     }
     keys::push_fs_badge(&app);
     Ok(())
 }
 
-/// Records (or renames) the saved account for a tab's login slot.
-fn save_account_for_tab(app: &AppHandle, id: u32, name: &str) {
+/// Records (or updates) the saved account for a tab's login slot. A linked game account goes with one saved account
+/// only: pairing it here takes it off any other.
+fn save_account_for_tab(app: &AppHandle, id: u32, name: &str, links: &AccountLinks) {
     let s = {
         let st = app.state::<Mutex<Browser>>();
         let mut b = st.lock().unwrap();
         let Some((slot, url)) = b.tabs.iter().find(|t| t.id == id).map(|t| (t.account, t.url.clone())) else { return };
         let url = if url.starts_with("http") { url } else { String::new() };
-        match b.settings.saved_accounts.iter_mut().find(|a| a.slot == slot) {
-            Some(a) => {
-                a.name = name.into();
-                if !url.is_empty() {
-                    a.url = url;
-                }
+        if links.game_account_id != 0 {
+            for other in b.settings.saved_accounts.iter_mut().filter(|a| a.slot != slot && a.game_account_id == links.game_account_id) {
+                other.game_account_id = 0;
+                other.game_account_name.clear();
             }
-            None => b.settings.saved_accounts.push(settings::SavedAccount { slot, name: name.into(), url }),
         }
+        let a = match b.settings.saved_accounts.iter().position(|a| a.slot == slot) {
+            Some(i) => &mut b.settings.saved_accounts[i],
+            None => {
+                b.settings.saved_accounts.push(settings::SavedAccount { slot, ..Default::default() });
+                b.settings.saved_accounts.last_mut().unwrap()
+            }
+        };
+        a.name = name.into();
+        if !url.is_empty() {
+            a.url = url;
+        }
+        a.clan_id = links.clan_id;
+        a.clan_name = if links.clan_id != 0 { links.clan_name.clone() } else { String::new() };
+        a.game_account_id = if links.clan_id != 0 { links.game_account_id } else { 0 };
+        a.game_account_name = if a.game_account_id != 0 { links.game_account_name.clone() } else { String::new() };
         b.settings.clone()
     };
     settings::save(app, &s);
     emit_state(app);
+}
+
+/// "Manage saved accounts": the whole list as arranged there (order, clan groups, linked accounts, names; accounts
+/// left out are forgotten). Only accounts that already exist are kept - this never makes new logins.
+#[tauri::command]
+async fn save_accounts_layout(
+    app: AppHandle,
+    webview: Webview,
+    accounts: Vec<settings::SavedAccount>,
+    clan_order: Vec<i64>,
+) -> Result<(), String> {
+    guard(&webview)?;
+    let (s, renames) = {
+        let st = app.state::<Mutex<Browser>>();
+        let mut b = st.lock().unwrap();
+        let old = b.settings.saved_accounts.clone();
+        let mut list: Vec<settings::SavedAccount> = vec![];
+        let mut paired = std::collections::HashSet::new();
+        for mut a in accounts {
+            let Some(was) = old.iter().find(|o| o.slot == a.slot) else { continue };
+            if list.iter().any(|x| x.slot == a.slot) {
+                continue;
+            }
+            a.name = a.name.trim().chars().take(40).collect();
+            if a.name.is_empty() {
+                a.name = was.name.clone();
+            }
+            a.url = was.url.clone();
+            if a.clan_id == 0 {
+                a.clan_name.clear();
+                a.game_account_id = 0;
+            }
+            // One saved account per linked game account.
+            if a.game_account_id != 0 && !paired.insert(a.game_account_id) {
+                a.game_account_id = 0;
+            }
+            if a.game_account_id == 0 {
+                a.game_account_name.clear();
+            }
+            list.push(a);
+        }
+        let renames: Vec<(u32, String)> = list.iter().map(|a| (a.slot, a.name.clone())).collect();
+        b.settings.saved_accounts = list;
+        b.settings.clan_order = clan_order;
+        (b.settings.clone(), renames)
+    };
+    settings::save(&app, &s);
+    // Open tabs of renamed accounts show the new name.
+    {
+        let st = app.state::<Mutex<Browser>>();
+        let mut b = st.lock().unwrap();
+        for t in b.tabs.iter_mut() {
+            if let Some((_, n)) = renames.iter().find(|(slot, _)| *slot == t.account && t.name.is_some()) {
+                t.name = Some(n.clone());
+            }
+        }
+    }
+    keys::push_fs_badge(&app);
+    emit_state(&app);
+    Ok(())
 }
 
 /// Opens a saved account: switches to its tab if open, otherwise opens a new
@@ -1176,18 +1482,36 @@ pub fn show_accounts_menu(app: &AppHandle) {
             .filter(|t| !b.settings.saved_accounts.iter().any(|a| a.slot == t.account))
             .map(|t| (t.id, t.name.clone().unwrap_or_else(|| t.title.clone()), Some(t.id) == b.active))
             .collect();
-        (b.settings.saved_accounts.clone(), open, active, b.fullscreen, others)
+        (settings::account_groups(&b.settings), open, active, b.fullscreen, others)
     };
+    let any_saved = accounts.iter().any(|(_, _, list)| !list.is_empty());
+    let grouped = accounts.iter().any(|(id, _, _)| *id != 0);
     let a = app.clone();
     let _ = app.run_on_main_thread(move || {
         let build = || -> tauri::Result<Menu<tauri::Wry>> {
             let menu = Menu::new(&a)?;
-            if accounts.is_empty() {
-                menu.append(&MenuItem::with_id(&a, "acct:none", "No saved accounts yet — right-click a tab → Rename tab…", false, None::<&str>)?)?;
+            if !any_saved {
+                menu.append(&MenuItem::with_id(&a, "acct:none", "No saved accounts yet — right-click a tab → Save account…", false, None::<&str>)?)?;
             }
-            for acc in &accounts {
-                let label = if open_slots.contains(&acc.slot) { format!("{}   (open)", acc.name) } else { acc.name.clone() };
-                menu.append(&CheckMenuItem::with_id(&a, format!("acct:open:{}", acc.slot), label, true, active_slot == Some(acc.slot), None::<&str>)?)?;
+            // Grouped under your Clan Corner clans (headings), in the order set in Manage saved accounts.
+            for (i, (clan_id, clan_name, list)) in accounts.iter().enumerate() {
+                if grouped {
+                    if i > 0 {
+                        menu.append(&PredefinedMenuItem::separator(&a)?)?;
+                    }
+                    let heading = if *clan_id == 0 { "No clan".to_string() } else { clan_name.to_uppercase() };
+                    menu.append(&MenuItem::with_id(&a, format!("acct:head:{i}"), heading, false, None::<&str>)?)?;
+                }
+                for acc in list {
+                    let mut label = if grouped { format!("   {}", acc.name) } else { acc.name.clone() };
+                    if acc.game_account_id != 0 && !acc.game_account_name.eq_ignore_ascii_case(&acc.name) {
+                        label.push_str(&format!("  · {}", acc.game_account_name));
+                    }
+                    if open_slots.contains(&acc.slot) {
+                        label.push_str("   (open)");
+                    }
+                    menu.append(&CheckMenuItem::with_id(&a, format!("acct:open:{}", acc.slot), label, true, active_slot == Some(acc.slot), None::<&str>)?)?;
+                }
             }
             if full && !others.is_empty() {
                 menu.append(&PredefinedMenuItem::separator(&a)?)?;
@@ -1198,9 +1522,10 @@ pub fn show_accounts_menu(app: &AppHandle) {
             }
             menu.append(&PredefinedMenuItem::separator(&a)?)?;
             menu.append(&MenuItem::with_id(&a, "acct:new", "New tab with a fresh login", true, None::<&str>)?)?;
-            if !accounts.is_empty() {
+            if any_saved {
+                menu.append(&MenuItem::with_id(&a, "acct:manage", "Manage saved accounts…", true, None::<&str>)?)?;
                 let forget = Submenu::new(&a, "Forget account", true)?;
-                for acc in &accounts {
+                for acc in accounts.iter().flat_map(|(_, _, list)| list) {
                     forget.append(&MenuItem::with_id(&a, format!("acct:forget:{}", acc.slot), &acc.name, true, None::<&str>)?)?;
                 }
                 menu.append(&forget)?;
@@ -1231,6 +1556,11 @@ fn handle_accounts_menu(app: &AppHandle, menu_id: &str) {
             ("tab", Some(id)) => do_activate_tab(&app, id),
             ("exitfs", _) => keys::toggle_fullscreen(&app),
             ("forget", Some(slot)) => forget_account(&app, slot),
+            ("manage", _) => {
+                // The list is arranged in a box in the browser UI.
+                let _ = app.emit("manage-accounts", ());
+                clancorner::refresh_soon(&app);
+            }
             ("new", _) => {
                 let slot = new_slot(&app);
                 add_tab(&app, "https://totalbattle.com/en/", None, false, true, true, slot);
@@ -1471,7 +1801,8 @@ fn main() {
             toggle_pin,
             tab_menu,
             move_tab,
-            rename_tab,
+            save_account,
+            save_accounts_layout,
             accounts_menu,
             capture_page,
             save_capture,
@@ -1482,12 +1813,18 @@ fn main() {
             discord::discord_navigated,
             run_action,
             app_info,
-            mark_version_seen
+            mark_version_seen,
+            clancorner::cc_account,
+            clancorner::cc_menu,
+            set_panel_width,
+            clan_tabs_menu
         ])
         .on_menu_event(|app, event| {
             handle_tab_menu(app, event.id().as_ref());
             handle_accounts_menu(app, event.id().as_ref());
             handle_link_menu(app, event.id().as_ref());
+            clancorner::handle_menu(app, event.id().as_ref());
+            handle_clan_tabs_menu(app, event.id().as_ref());
         })
         .setup(|app| {
             let handle = app.handle().clone();

@@ -42,6 +42,25 @@ pub fn set_hibernate(wv: &Webview, on: bool) {
     });
 }
 
+/// Deletes a cookie (by name, for a website address) from the webview's login storage.
+#[cfg(windows)]
+pub fn delete_cookie(wv: &Webview, name: &str, uri: &str) {
+    let (name, uri) = (name.to_string(), uri.to_string());
+    let _ = wv.with_webview(move |pw| unsafe {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
+        use windows_core::{Interface, HSTRING};
+        let Ok(core) = pw.controller().CoreWebView2() else { return };
+        if let Ok(c2) = core.cast::<ICoreWebView2_2>() {
+            if let Ok(cookies) = c2.CookieManager() {
+                let _ = cookies.DeleteCookies(&HSTRING::from(name), &HSTRING::from(uri));
+            }
+        }
+    });
+}
+
+#[cfg(not(windows))]
+pub fn delete_cookie(_wv: &Webview, _name: &str, _uri: &str) {}
+
 #[cfg(not(windows))]
 pub fn configure(_wv: &Webview) {}
 

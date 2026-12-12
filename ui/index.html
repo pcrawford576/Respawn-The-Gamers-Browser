@@ -9,6 +9,13 @@
   <!-- Tab strip -->
   <header id="tabstrip">
     <div class="brand" title="Respawn"><img src="logo.png" alt="Respawn" /></div>
+    <!-- Clan picker: the tab strip shows the account tabs of one clan at a time (the clan of the tab you're on) -->
+    <button id="clan-tabs-btn" title="Pick a clan to see its account tabs">
+      <svg viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 3.4 9.7 8 11 4.6-1.3 8-6 8-11V5z"/></svg>
+      <span id="clan-tabs-label">Tabs</span>
+      <span id="clan-tabs-more" class="ct-more" hidden></span>
+      <svg class="caret" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5z"/></svg>
+    </button>
     <div id="tabs" role="tablist"></div>
     <button id="newtab" class="icon-btn" title="New tab (Ctrl+T)">
       <svg viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>
@@ -64,6 +71,30 @@
 
   <!-- Left rail: sidebar panels -->
   <aside id="rail">
+    <!-- Clan Corner: your account, then the website's tools, opened beside the game -->
+    <div class="rail-group cc-group">
+      <button id="cc-btn" class="rail-acct" title="Clan Corner account: sign in with the same account as clancorner.com">
+        <span id="cc-avatar" class="cc-avatar"><svg viewBox="0 0 24 24"><path d="M12 12a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zm0 2c-4 0-8 2-8 5v2h16v-2c0-3-4-5-8-5z"/></svg></span>
+        <span id="cc-label">Sign in</span>
+      </button>
+      <button class="rail-btn" data-panel="cc-home" title="Clan Corner: your clan's Dashboard, beside the game">
+        <svg viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 3.4 9.7 8 11 4.6-1.3 8-6 8-11V5zm-1 5h2v4h4v2h-4v4h-2v-4H7v-2h4z"/></svg>
+        <span>Clan</span>
+      </button>
+      <button class="rail-btn" data-panel="cc-chat" title="Clan Corner: clan chat, beside the game">
+        <svg viewBox="0 0 24 24"><path d="M4 3h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H9l-5 4v-4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm3 5v2h10V8zm0 4v2h7v-2z"/></svg>
+        <span>Clan chat</span>
+      </button>
+      <button class="rail-btn" data-panel="cc-events" title="Clan Corner: Event Calendar, beside the game">
+        <svg viewBox="0 0 24 24"><path d="M7 2h2v2h6V2h2v2h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2zM5 9v11h14V9zm2 2h4v4H7z"/></svg>
+        <span>Events</span>
+      </button>
+      <button class="rail-btn" data-panel="cc-troops" title="Clan Corner: Troop Stack Calculator, beside the game">
+        <svg viewBox="0 0 24 24"><path d="M6.9 3 3 3v3.9l8.2 8.2-1.6 1.6 1.4 1.4 1.6-1.6 2.4 2.4-1.2 1.2 1.4 1.4 4.6-4.6-1.4-1.4-1.2 1.2-2.4-2.4 1.6-1.6-1.4-1.4-1.6 1.6zM21 3h-3.9l-5.4 5.4 3.9 3.9L21 6.9zM5.5 16.6 3 19.1 4.9 21l2.5-2.5z"/></svg>
+        <span>Troops</span>
+      </button>
+    </div>
+    <div class="rail-sep"></div>
     <button class="rail-btn" data-panel="discord" title="Chat (Discord)">
       <svg viewBox="0 0 24 24"><path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2zm4 6.5a1.5 1.5 0 1 0 0 .01zm4 0a1.5 1.5 0 1 0 0 .01zm4 0a1.5 1.5 0 1 0 0 .01z"/></svg>
       <span>Chat</span>
@@ -81,6 +112,10 @@
       <span>Store</span>
     </button>
   </aside>
+
+  <!-- Drag strip between the sidebar panel and the page: drag to make the panel wider or narrower -->
+  <div id="panel-grip" hidden title="Drag to resize the panel"></div>
+  <div id="panel-drag" hidden><div class="pd-panel"><span id="pd-size"></span></div><div class="pd-page">Game</div></div>
 
   <!-- Web content is drawn here by native webviews -->
   <main id="viewport">
@@ -260,21 +295,46 @@
   <!-- Name an account slot -->
   <div id="acct-modal" class="modal" hidden>
     <form class="sheet small" id="acct-form">
-      <div class="sheet-head"><h2 id="acct-title">Rename tab</h2></div>
+      <div class="sheet-head"><h2 id="acct-title">Save account</h2></div>
       <section>
-        <label class="col">Account
+        <label class="col">Login
           <select id="acct-pick"></select>
         </label>
         <label class="col">Name (e.g. the in-game account name)
           <input id="acct-name" maxlength="40" spellcheck="false" autocomplete="off" placeholder="Basketkase" />
         </label>
-        <p class="note" id="acct-note">Saving a name remembers this account, so you can reopen it from <b>Accounts ▾</b> even after closing the tab.</p>
+        <label class="col">Clan
+          <select id="acct-clan"></select>
+        </label>
+        <label class="col">Linked game account
+          <select id="acct-game"></select>
+        </label>
+        <p class="note" id="acct-cc-note" hidden></p>
+        <p class="note" id="acct-note">Saved accounts stay in <b>Accounts ▾</b>, grouped by clan, even after the tab is closed. Change the order in <b>Accounts ▾ → Manage saved accounts…</b></p>
       </section>
       <div class="sheet-foot">
         <button type="button" id="acct-cancel" class="ghost">Cancel</button>
         <button type="submit" class="primary">Save</button>
       </div>
     </form>
+  </div>
+
+  <!-- Manage saved accounts: order, clan groups, linked game accounts -->
+  <div id="mgr-modal" class="modal" hidden>
+    <div class="sheet wide">
+      <div class="sheet-head">
+        <h2>Saved accounts</h2>
+        <span class="note mgr-hint">Drag <b>⠿</b> to reorder or move an account to another clan</span>
+      </div>
+      <section id="mgr-list"></section>
+      <div class="sheet-foot">
+        <span class="note" id="mgr-note"></span>
+        <div class="mgr-buttons">
+          <button type="button" id="mgr-cancel" class="ghost">Cancel</button>
+          <button type="button" id="mgr-save" class="primary">Save</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- What's new (shown after an update) -->

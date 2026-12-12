@@ -5,6 +5,14 @@ release.ps1 turns them into the new version's notes when you build.
 
 ## Unreleased
 
+## 0.1.6 - 2026-12-12
+- Tabs by clan: a clan picker at the left of the tab strip shows one clan's account tabs at a time (the clan of the tab you're on); the +number shows how many tabs the other clans have. Pick a clan to go to its accounts, or open a saved account that isn't open yet. Q / W switch tabs within the clan. "Show all tabs" in the picker shows everything again.
+- The Clan Corner sidebar follows the account tab you're on: it switches to that account's clan, and the Dashboard shows that linked account.
+- Right-click a tab → Save account… (was Rename tab…): name the account, put it in one of your Clan Corner clans and pair it with one of your linked game accounts. Already saved? It says Edit saved account… and you can change all of it.
+- Accounts ▾ lists saved accounts grouped by clan. New Accounts ▾ → Manage saved accounts…: drag accounts to reorder them or move them to another clan, move clan groups up and down, re-pair linked accounts, rename and forget.
+- Clan Corner in the left bar: sign in with your clancorner.com account (email, Google, Discord or Facebook) at the top, then open your clan's Dashboard, clan chat, Event Calendar or the Troop Stack Calculator beside the game.
+- Sidebar panels can be made wider or narrower: drag the strip between the panel and the page. Each panel remembers its width.
+
 ## 0.1.5 - 2026-11-21
 - The ad & tracker blocker now also blocks Google Tag Manager and Google Analytics (analytics.google.com).
 - New auto clicker: press F11 to start left-clicking wherever your mouse is (works in any program), and F11 again to stop. Change the key in Settings → Keyboard shortcuts and the click speed in Settings → Auto clicker.

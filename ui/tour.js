@@ -25,7 +25,7 @@
       target: '#tabs',
       title: 'Right-click a tab',
       body: `<ul>
-        <li><b>Rename tab…</b> — e.g. "Basketkase – Total Battle". Pick a saved account from the dropdown to load it in this tab.</li>
+        <li><b>Save account…</b> — name it (e.g. "Basketkase – Total Battle"), put it in one of your Clan Corner clans and pair it with a linked game account. Pick a saved account from the dropdown to load it in this tab.</li>
         <li><b>Duplicate tab</b>, <b>Reload</b>, <b>Close other tabs</b>.</li>
         <li><b>Log in with a different account</b> gives the tab a fresh, empty login.</li>
       </ul>`,
@@ -143,7 +143,7 @@
     {
       target: null,
       title: "You're all set",
-      body: `Have fun. Tip: right-click a game tab → <b>Rename tab…</b> to name your first account.`,
+      body: `Have fun. Tip: right-click a game tab → <b>Save account…</b> to save your first account.`,
     },
   ];
 
