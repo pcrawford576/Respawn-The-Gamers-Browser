@@ -4,6 +4,8 @@ Write notes for the next build under "Unreleased" (one "- " line per change).
 release.ps1 turns them into the new version's notes when you build.
 
 ## Unreleased
+- Manage saved accounts: accounts with no clan now have a "Pick a clan…" box next to their name, which moves the account into that clan.
+- Respawn is getting ready for the Microsoft Store: each release now also builds a Store package, and the privacy policy covers Clan Corner sign-in.
 
 ## 0.1.6 - 2026-12-12
 - Tabs by clan: a clan picker at the left of the tab strip shows one clan's account tabs at a time (the clan of the tab you're on); the +number shows how many tabs the other clans have. Pick a clan to go to its accounts, or open a saved account that isn't open yet. Q / W switch tabs within the clan. "Show all tabs" in the picker shows everything again.

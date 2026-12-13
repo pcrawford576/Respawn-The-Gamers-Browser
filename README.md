@@ -108,7 +108,8 @@ Free code signing provided by [SignPath.io](https://signpath.io), certificate by
 
 ## Privacy
 
-Respawn has no servers, accounts or analytics of its own. See [PRIVACY.md](PRIVACY.md).
+Respawn has no servers or analytics of its own. It only talks to Clan Corner (clancorner.com) if you
+sign in to your Clan Corner account there. See [PRIVACY.md](PRIVACY.md).
 
 ## License
 

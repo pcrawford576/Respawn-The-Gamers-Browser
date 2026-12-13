@@ -730,6 +730,15 @@ function mgrRow(a, list) {
   name.value = a.name;
   name.oninput = () => { a.name = name.value; };
   const game = row.querySelector('.mgr-game');
+  if (!a.clan_id) {
+    // No clan yet: this box picks the clan instead, and moves the account to the end of that clan's group.
+    game.title = 'Put this account in a clan';
+    game.add(new Option('Pick a clan…', '0'));
+    for (const gid of mgr.groups) if (gid) game.add(new Option(mgrClanName(gid), String(gid)));
+    game.disabled = game.options.length < 2;
+    game.value = '0';
+    game.onchange = () => { const gid = Number(game.value) || 0; if (gid) mgrPlace(a, gid, null, false); };
+  } else {
   fillGameSelect(game, a.clan_id || 0, a, a.slot, mgrUsedBy);
   game.onchange = () => {
     const id = Number(game.value) || 0;
@@ -740,6 +749,7 @@ function mgrRow(a, list) {
     a.game_account_name = g?.name || '';
     renderMgr();
   };
+  }
   const [up, down] = row.querySelectorAll('.mgr-moves button');
   const i = list.indexOf(a);
   up.disabled = i === 0;
