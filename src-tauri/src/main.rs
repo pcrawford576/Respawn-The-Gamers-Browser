@@ -9,8 +9,10 @@ mod discord;
 mod history;
 mod keys;
 mod perf;
+mod portable;
 mod session;
 mod settings;
+mod updater;
 mod wv2;
 
 use serde::Serialize;
@@ -271,6 +273,10 @@ fn relayout(app: &AppHandle) {
 
 fn base_builder(label: &str, url: WebviewUrl) -> WebviewBuilder<tauri::Wry> {
     let mut b = WebviewBuilder::new(label, url).additional_browser_args(launch_args());
+    // One-folder installs keep logins in <install>\data (saved-account tabs override this).
+    if let Some(dir) = portable::data_root() {
+        b = b.data_directory(dir);
+    }
     if adblock::enabled() {
         b = b.initialization_script(adblock::COSMETIC_JS);
     }
@@ -451,7 +457,7 @@ pub fn account_dir(app: &AppHandle, account: u32) -> Option<std::path::PathBuf> 
     if account == 0 {
         return None;
     }
-    app.path().app_local_data_dir().ok().map(|d| d.join("accounts").join(format!("account-{}", account + 1)))
+    portable::local_dir(app).map(|d| d.join("accounts").join(format!("account-{}", account + 1)))
 }
 
 fn cycle_tab(app: &AppHandle, step: i32) {
@@ -1705,6 +1711,54 @@ async fn app_info(app: AppHandle, webview: Webview) -> Result<AppInfo, String> {
     Ok(AppInfo { version: app.package_info().version.to_string(), last_seen })
 }
 
+/// The toolbar's Help (?) button: tour, what's new, updates, uninstall.
+#[tauri::command]
+async fn help_menu(app: AppHandle, webview: Webview) -> Result<(), String> {
+    guard(&webview)?;
+    let a = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let installed = portable::install_dir().is_some();
+        let build = || -> tauri::Result<Menu<tauri::Wry>> {
+            let menu = Menu::with_items(
+                &a,
+                &[
+                    &MenuItem::with_id(&a, "help:tour", "Take the tour", true, None::<&str>)?,
+                    &MenuItem::with_id(&a, "help:whatsnew", "What's new", true, None::<&str>)?,
+                    &PredefinedMenuItem::separator(&a)?,
+                    &MenuItem::with_id(&a, "help:update", "Check for updates…", true, None::<&str>)?,
+                ],
+            )?;
+            if installed {
+                menu.append(&PredefinedMenuItem::separator(&a)?)?;
+                menu.append(&MenuItem::with_id(&a, "help:uninstall", "Uninstall Respawn…", true, None::<&str>)?)?;
+            }
+            Ok(menu)
+        };
+        if let (Ok(menu), Some(win)) = (build(), a.get_window("main")) {
+            let _ = win.popup_menu(&menu);
+        }
+    });
+    Ok(())
+}
+
+fn handle_help_menu(app: &AppHandle, menu_id: &str) {
+    let Some(item) = menu_id.strip_prefix("help:") else { return };
+    match item {
+        // Uninstall Respawn.exe asks first, and offers to close Respawn itself.
+        "uninstall" => {
+            if let Some(exe) = portable::install_dir().map(|d| d.join("Uninstall Respawn.exe")) {
+                if std::process::Command::new(&exe).spawn().is_err() {
+                    let _ = app.emit("toast", "Couldn't find Uninstall Respawn.exe in Respawn's folder");
+                }
+            }
+        }
+        // The rest happen in the browser bar (tour, what's new, update window).
+        other => {
+            let _ = app.emit("help", other.to_string());
+        }
+    }
+}
+
 /// Called once the "What's new" notes for this version have been shown.
 #[tauri::command]
 async fn mark_version_seen(app: AppHandle, webview: Webview) -> Result<(), String> {
@@ -1816,6 +1870,9 @@ fn main() {
             mark_version_seen,
             clancorner::cc_account,
             clancorner::cc_menu,
+            help_menu,
+            updater::check_update,
+            updater::install_update,
             set_panel_width,
             clan_tabs_menu
         ])
@@ -1825,9 +1882,16 @@ fn main() {
             handle_link_menu(app, event.id().as_ref());
             clancorner::handle_menu(app, event.id().as_ref());
             handle_clan_tabs_menu(app, event.id().as_ref());
+            handle_help_menu(app, event.id().as_ref());
         })
         .setup(|app| {
             let handle = app.handle().clone();
+            // Just updated? Tidy up the old Respawn.exe and the downloaded installer
+            // (after a moment, so the installer has finished exiting).
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(15));
+                portable::clean_up_after_update();
+            });
             let s = settings::load(&handle);
             let _ = LAUNCH_ARGS.set(adblock::init(&s));
             app.state::<Mutex<Browser>>().lock().unwrap().settings = s;
@@ -1840,9 +1904,12 @@ fn main() {
                 .build()?;
 
             // The browser chrome fills the window; tabs and panels sit on top of it.
-            let ui = WebviewBuilder::new("ui", WebviewUrl::App("index.html".into()))
+            let mut ui = WebviewBuilder::new("ui", WebviewUrl::App("index.html".into()))
                 .additional_browser_args(launch_args())
                 .auto_resize();
+            if let Some(dir) = portable::data_root() {
+                ui = ui.data_directory(dir);
+            }
             win.add_child(ui, PhysicalPosition::new(0, 0), win.inner_size()?)?;
 
             let h = handle.clone();
@@ -1852,6 +1919,13 @@ fn main() {
                     tauri::async_runtime::spawn(async move { relayout(&h) });
                 }
                 WindowEvent::Destroyed => {
+                    // Safety net: if shutting down gets stuck (a web page or WebView2 not letting
+                    // go), end the process anyway so Respawn never lingers in the background
+                    // with no window (that blocked installs and updates).
+                    std::thread::spawn(|| {
+                        std::thread::sleep(std::time::Duration::from_secs(5));
+                        std::process::exit(0);
+                    });
                     history::flush(&h);
                     session::save(&h);
                     h.exit(0)

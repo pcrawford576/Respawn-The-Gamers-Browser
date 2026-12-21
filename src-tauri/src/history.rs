@@ -42,7 +42,7 @@ fn now() -> u64 {
 }
 
 fn file(app: &AppHandle) -> Option<PathBuf> {
-    app.path().app_config_dir().ok().map(|d| d.join("history.json"))
+    crate::portable::config_dir(app).map(|d| d.join("history.json"))
 }
 
 pub fn load(app: &AppHandle) -> History {

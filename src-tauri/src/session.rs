@@ -28,7 +28,7 @@ pub struct Session {
 static LAST_WRITTEN: Mutex<String> = Mutex::new(String::new());
 
 fn file(app: &AppHandle) -> Option<PathBuf> {
-    app.path().app_config_dir().ok().map(|d| d.join("session.json"))
+    crate::portable::config_dir(app).map(|d| d.join("session.json"))
 }
 
 pub fn load(app: &AppHandle) -> Session {

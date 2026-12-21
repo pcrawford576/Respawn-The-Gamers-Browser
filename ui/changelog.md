@@ -4,6 +4,14 @@ Write notes for the next build under "Unreleased" (one "- " line per change).
 release.ps1 turns them into the new version's notes when you build.
 
 ## Unreleased
+
+## 0.1.8 - 2026-12-21
+- New installer: Respawn Setup replaces the Windows installer. It installs into the same folder as before (%LOCALAPPDATA%\Respawn) and replaces the old copy in place, so your settings, saved accounts, logins and tabs stay right where they are. No admin rights needed. It adds a desktop icon and a Respawn folder in the Start menu (Respawn, Uninstall Respawn).
+- Help (?) is now a menu: Take the tour, What's new, Check for updates… and Uninstall Respawn….
+- Check for updates looks for a new version on GitHub, shows what's new, and with one click downloads it, closes Respawn, updates it and opens it again with your tabs.
+- Uninstall Respawn (Help menu, Start menu > Respawn, or "Uninstall Respawn.exe" in Respawn's folder) can keep your saved accounts, logins and settings, so they're all back if you reinstall.
+- If you tried the earlier test installer that moved everything into Respawn's folder, Setup moves your settings, accounts and logins back to AppData.
+- Closing Respawn always ends it: it no longer stays running in the background with no window. Setup and updates close a stuck Respawn for you.
 - Manage saved accounts: accounts with no clan now have a "Pick a clan…" box next to their name, which moves the account into that clan.
 - Respawn is getting ready for the Microsoft Store: each release now also builds a Store package, and the privacy policy covers Clan Corner sign-in.
 

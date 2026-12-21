@@ -494,3 +494,17 @@ body.fullscreen #fullscreen-btn { color: #fff; border-color: var(--accent); back
 #app-version { font-size: 11px; }
 
 .brand img { width: 24px; height: 24px; border-radius: 6px; filter: drop-shadow(0 0 6px rgba(61,245,167,.35)); }
+
+/* Help > Check for updates */
+.up-status { margin: 4px 0 10px; font-size: 14px; line-height: 1.5; }
+.up-status b { color: var(--accent); }
+#up-notes { max-height: 42vh; overflow-y: auto; margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+#up-notes ul { margin: 4px 0; padding-left: 18px; }
+#up-notes li { margin: 4px 0; line-height: 1.5; color: #c9ccdb; }
+#up-notes p { margin: 6px 0; color: #c9ccdb; }
+.up-progress { height: 6px; border-radius: 99px; background: var(--line); overflow: hidden; margin: 4px 0 12px; }
+#up-bar { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+.up-buttons { display: flex; gap: 10px; margin-left: auto; }
+.up-link { font-size: 12px; text-decoration: none; }
+.up-link:hover { color: var(--accent); }
+#up-go:disabled { opacity: .5; cursor: default; filter: none; }

@@ -1,4 +1,4 @@
-# Builds the Windows installer on GitHub and publishes it as a GitHub release.
+# Builds Respawn Setup (installer\) on GitHub and publishes it as a GitHub release.
 #
 # Runs when a version tag such as v0.1.3 is pushed (release.ps1 -Publish does this).
 # Signing with SignPath switches on by itself once these are set in the repo
@@ -48,7 +48,9 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: |
+            src-tauri
+            installer
 
       - name: Install Tauri CLI
         run: |
@@ -87,20 +89,25 @@ jobs:
         if: env.SIGNING == 'true'
         run: Copy-Item signed-app/respawn.exe src-tauri/target/release/respawn.exe -Force
 
-      # 2. Wrap the (signed) app in the NSIS installer
+      # 2. Wrap the (signed) app in Respawn Setup (installer\): our own installer, uninstaller
+      #    and updater. Installs into one folder, no Windows installer / registry.
       - name: Build installer
-        working-directory: src-tauri
-        run: cargo tauri bundle --bundles nsis --ci
+        working-directory: installer
+        env:
+          RESPAWN_EXE: ${{ github.workspace }}/src-tauri/target/release/respawn.exe
+        run: cargo build --release --locked
 
+      # Same file name as before (Respawn_1.2.3_x64-setup.exe), so SignPath and the
+      # in-app updater (it looks for "-setup.exe") find it.
       - name: Find installer
         id: inst
         run: |
-          $f = Get-ChildItem src-tauri/target/release/bundle/nsis -Filter '*-setup.exe' | Select-Object -First 1
-          if (-not $f) { throw 'Installer not found' }
+          $v = '${{ steps.ver.outputs.version }}'
+          $name = "Respawn_${v}_x64-setup.exe"
           New-Item -ItemType Directory -Force out | Out-Null
-          Copy-Item $f.FullName out/ -Force
-          "path=out/$($f.Name)" >> $env:GITHUB_OUTPUT
-          "name=$($f.Name)" >> $env:GITHUB_OUTPUT
+          Copy-Item installer/target/release/respawn-setup.exe "out/$name" -Force
+          "path=out/$name" >> $env:GITHUB_OUTPUT
+          "name=$name" >> $env:GITHUB_OUTPUT
 
       - name: Upload installer for signing
         if: env.SIGNING == 'true'

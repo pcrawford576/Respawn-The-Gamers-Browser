@@ -183,7 +183,7 @@ fn reload_panels(app: &AppHandle) {
 }
 
 fn token_file(app: &AppHandle) -> Option<PathBuf> {
-    app.path().app_config_dir().ok().map(|d| d.join("clancorner-session.bin"))
+    crate::portable::config_dir(app).map(|d| d.join("clancorner-session.bin"))
 }
 
 fn token(app: &AppHandle) -> Option<String> {
@@ -393,7 +393,12 @@ pub fn start_sign_in(app: &AppHandle) {
         return;
     };
     let (a1, a2) = (app.clone(), app.clone());
-    let built = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::External(url))
+    let mut builder = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::External(url));
+    // One-folder installs: same profile folder as account 0 tabs.
+    if let Some(dir) = crate::portable::data_root() {
+        builder = builder.data_directory(dir);
+    }
+    let built = builder
         .title("Sign in to Clan Corner")
         .inner_size(500.0, 760.0)
         .min_inner_size(380.0, 520.0)

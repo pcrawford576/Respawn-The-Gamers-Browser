@@ -2,7 +2,7 @@
 #   1. raises the version number (0.1.0 -> 0.1.1; use -Bump minor or -Bump major for bigger steps)
 #   2. turns the "Unreleased" notes in ui\changelog.md into this version's notes
 #      (asks you for notes if there are none)
-#   3. builds the installer
+#   3. builds Respawn.exe and then Respawn Setup (installer\), which has Respawn.exe inside it
 # If the build fails, the version and notes are put back as they were.
 #
 # Run from the respawn folder:
@@ -101,12 +101,22 @@ Write-Host $notes
 Write-Host ""
 
 # ---- 4. build
+# 4a. Respawn.exe, then 4b. Respawn Setup (installer\) with that Respawn.exe inside it.
 Push-Location (Join-Path $root 'src-tauri')
 try {
-    cargo tauri build
+    cargo tauri build --no-bundle
     $ok = ($LASTEXITCODE -eq 0)
 } finally {
     Pop-Location
+}
+if ($ok) {
+    Push-Location (Join-Path $root 'installer')
+    try {
+        cargo build --release
+        $ok = ($LASTEXITCODE -eq 0)
+    } finally {
+        Pop-Location
+    }
 }
 
 if (-not $ok) {
@@ -118,11 +128,12 @@ if (-not $ok) {
     exit 1
 }
 
-$installer = Get-ChildItem (Join-Path $root 'src-tauri\target\release\bundle\nsis') -Filter "*_${new}_*setup.exe" |
-    Select-Object -First 1
+$outDir = Join-Path $root 'installer\target\release'
+$installer = Join-Path $outDir "Respawn_${new}_x64-setup.exe"
+Copy-Item (Join-Path $outDir 'respawn-setup.exe') $installer -Force
 Write-Host ""
 Write-Host "Done! Respawn $new installer:" -ForegroundColor Green
-if ($installer) { Write-Host $installer.FullName } else { Write-Host (Join-Path $root 'src-tauri\target\release\bundle\nsis') }
+Write-Host $installer
 
 # ---- 5. publish
 if ($Publish) {

@@ -7,8 +7,31 @@ few MB instead of shipping a whole copy of Chromium.
 
 ## Download
 
-Get the latest Windows installer from the [Releases](../../releases) page. Running a newer
-installer over an existing install upgrades Respawn and keeps your settings, accounts and tabs.
+Get the latest installer (`Respawn_x.y.z_x64-setup.exe`) from the [Releases](../../releases) page.
+
+Respawn Setup is Respawn's own installer, not the Windows installer. It never needs admin rights and
+puts Respawn in the same place the old installer did, so upgrading moves nothing:
+
+```
+%LOCALAPPDATA%\Respawn\
+├─ Respawn.exe             the browser
+├─ Uninstall Respawn.exe   uninstaller (asks whether to keep your accounts and settings)
+└─ respawn.installed       tells Respawn it can update itself
+%APPDATA%\gg.respawn.browser\        settings, saved accounts, history, open tabs (unchanged)
+%LOCALAPPDATA%\gg.respawn.browser\   logins (unchanged)
+```
+
+- **Updates:** Help (?) → *Check for updates…* checks GitHub. *Update and restart* downloads the new
+  installer, closes Respawn, swaps in the new version and opens it again with your tabs.
+- **Uninstall:** Help (?) → *Uninstall Respawn…*, Start menu → Respawn → *Uninstall Respawn*, or run
+  `Uninstall Respawn.exe` in the folder. Tick *Keep my saved accounts, logins and settings* to keep them
+  for a later reinstall.
+- **Coming from the old installer?** Setup finds it and replaces it in the same folder. It removes the
+  old uninstaller and its Settings → Apps entry; your data isn't touched.
+- Setup can add a desktop icon and a **Respawn** folder in the Start menu (Respawn, Uninstall Respawn).
+  Uninstalling removes them.
+- Portable copy: make a `data` folder next to `Respawn.exe` and Respawn keeps everything there instead.
+- Respawn won't appear in Windows *Settings → Apps*, because nothing is registered with Windows.
 
 ## Support Respawn
 
@@ -47,8 +70,9 @@ Also: new-tab page with gaming quick-launch tiles, `target=_blank` links open as
    - Each build goes up one step (0.1.0 → 0.1.1 → 0.1.2…). Use `-Bump minor` (0.2.0) or `-Bump major` (1.0.0) for bigger releases.
    - Release notes come from the **Unreleased** section of `ui\changelog.md` (one `- ` line per change).
      If it's empty, the script asks you what changed. After an update, Respawn shows these notes once ("What's new").
-   - The installer lands in `src-tauri\target\release\bundle\nsis\`. Running it on a PC that already has
-     Respawn upgrades it in place and keeps settings, accounts, logins and tabs.
+   - It builds `respawn.exe` (`cargo tauri build --no-bundle`), then Respawn Setup (`installer\`,
+     `cargo build --release`), which carries that `respawn.exe` inside it. The installer lands in
+     `installer\target\release\Respawn_x.y.z_x64-setup.exe`.
 
 ## Project layout
 
@@ -62,7 +86,10 @@ respawn/
    ├─ src/perf.rs          RAM monitor, tab sleeping, Game Mode, CPU priority
    ├─ src/adblock.rs       blocklist -> WebView2 args, cosmetic filter
    ├─ src/blocklist.txt    built-in blocked domains (edit freely)
-   └─ src/settings.rs      persisted settings
+   ├─ src/settings.rs      persisted settings
+   ├─ src/portable.rs      Setup installs (can self-update) and portable data\ folders
+   └─ src/updater.rs       Help > Check for updates (GitHub releases)
+installer/                 Respawn Setup: install, uninstall and --update (no Windows installer)
 ```
 
 ## How it fits together

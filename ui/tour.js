@@ -252,7 +252,6 @@
   }
 
   window.startTour = start;
-  document.getElementById('help-btn')?.addEventListener('click', start);
   document.getElementById('tour-from-settings')?.addEventListener('click', () => {
     document.getElementById('settings-close')?.click();
     setTimeout(start, 50);

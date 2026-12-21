@@ -61,7 +61,7 @@
       <span id="accounts-label">Accounts</span>
       <svg class="caret" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5z"/></svg>
     </button>
-    <button class="icon-btn" id="help-btn" title="Take the tour: everything Respawn can do">
+    <button class="icon-btn" id="help-btn" title="Help: tour, what's new, check for updates">
       <svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 17h-2v-2h2zm2.07-7.75-.9.92A3.4 3.4 0 0 0 13 15h-2v-.5a4 4 0 0 1 1.17-2.83l1.24-1.26A1.96 1.96 0 0 0 14 9a2 2 0 0 0-4 0H8a4 4 0 0 1 8 0 3.18 3.18 0 0 1-.93 2.25z"/></svg>
     </button>
     <button class="icon-btn" id="settings-btn" title="Settings">
@@ -354,11 +354,37 @@
     </div>
   </div>
 
+  <!-- Help > Check for updates -->
+  <div id="update" class="modal" hidden>
+    <div class="sheet">
+      <div class="sheet-head">
+        <h2 id="up-title">Check for updates</h2>
+        <button class="icon-btn" id="up-close" title="Close">
+          <svg viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </div>
+      <section>
+        <p id="up-status" class="up-status">Looking for a new version…</p>
+        <div id="up-notes" hidden></div>
+        <div id="up-progress" class="up-progress" hidden><div id="up-bar"></div></div>
+        <p id="up-reason" class="note" hidden></p>
+      </section>
+      <div class="sheet-foot">
+        <a id="up-page" class="muted up-link" href="#" hidden>Release page</a>
+        <div class="up-buttons">
+          <button type="button" id="up-later" class="ghost">Close</button>
+          <button type="button" id="up-go" class="primary" hidden>Update and restart</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" hidden></div>
 
   <script src="app.js"></script>
   <script src="tour.js"></script>
   <script src="capture.js"></script>
   <script src="whatsnew.js"></script>
+  <script src="update.js"></script>
 </body>
 </html>

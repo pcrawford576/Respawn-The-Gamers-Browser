@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Respawn",
-  "version": "0.1.6",
+  "version": "0.1.8",
   "identifier": "gg.respawn.browser",
   "build": {
     "frontendDist": "../ui"
@@ -14,7 +14,7 @@
     }
   },
   "bundle": {
-    "active": true,
+    "active": false,
     "targets": ["nsis"],
     "publisher": "Respawn",
     "category": "Utility",

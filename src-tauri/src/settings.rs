@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 
 /// A named login you can reopen even after its tab was closed.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -122,7 +122,7 @@ impl Default for Settings {
 }
 
 fn path(app: &AppHandle) -> Option<PathBuf> {
-    app.path().app_config_dir().ok().map(|d| d.join("settings.json"))
+    crate::portable::config_dir(app).map(|d| d.join("settings.json"))
 }
 
 pub fn load(app: &AppHandle) -> Settings {
