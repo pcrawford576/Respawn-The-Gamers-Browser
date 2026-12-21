@@ -199,6 +199,7 @@ pub fn emit_state(app: &AppHandle) {
     };
     let _ = app.emit("state", snap);
     // The Clan Corner sidebar follows the account tab you're on.
+    clancorner::troops_follow(app);
     clancorner::follow_active(app);
 }
 
@@ -272,7 +273,12 @@ fn relayout(app: &AppHandle) {
 // ---------- webview creation ----------
 
 fn base_builder(label: &str, url: WebviewUrl) -> WebviewBuilder<tauri::Wry> {
-    let mut b = WebviewBuilder::new(label, url).additional_browser_args(launch_args());
+    // Tauri's own file-drop handler replaces WebView2's on Windows, which blocks web pages' drag and drop (the
+    // "circle with a line" cursor: the troop calculator's card rearranging, dragging files into Discord, …).
+    // Respawn doesn't use Tauri's drop events, so pages get normal browser drag and drop.
+    let mut b = WebviewBuilder::new(label, url)
+        .additional_browser_args(launch_args())
+        .disable_drag_drop_handler();
     // One-folder installs keep logins in <install>\data (saved-account tabs override this).
     if let Some(dir) = portable::data_root() {
         b = b.data_directory(dir);
@@ -652,6 +658,15 @@ fn ensure_panel(app: &AppHandle, panel: &str) {
     if panel.starts_with("cc-") {
         // Clan Corner: the website switches to its compact sidebar layout (rs-panel.css).
         builder = builder.initialization_script(clancorner::PANEL_JS);
+    }
+    if panel == "cc-troops" {
+        // After every page load, tell the troop calculator which game account tab you're on.
+        let a3 = app.clone();
+        builder = builder.on_page_load(move |_wv, payload| {
+            if matches!(payload.event(), PageLoadEvent::Finished) {
+                clancorner::send_troops_account(&a3);
+            }
+        });
     }
     if panel == "discord" {
         // Sidebar shows servers + channels; picking a channel shows it in the chat tab.
@@ -1702,13 +1717,30 @@ async fn open_captures_folder(app: AppHandle, webview: Webview) -> Result<(), St
 struct AppInfo {
     version: String,
     last_seen: String,
+    /// Installed by Respawn Setup (false: running from a build folder).
+    installed: bool,
 }
 
 #[tauri::command]
 async fn app_info(app: AppHandle, webview: Webview) -> Result<AppInfo, String> {
     guard(&webview)?;
     let last_seen = app.state::<Mutex<Browser>>().lock().unwrap().settings.last_seen_version.clone();
-    Ok(AppInfo { version: app.package_info().version.to_string(), last_seen })
+    let installed = portable::install_dir().is_some();
+    Ok(AppInfo { version: app.package_info().version.to_string(), last_seen, installed })
+}
+
+/// Is Respawn pinned to the Windows taskbar? (A shortcut named Respawn among the taskbar's pinned shortcuts.)
+/// Used to skip the one-time "pin to taskbar" tip.
+#[tauri::command]
+async fn is_pinned_to_taskbar(webview: Webview) -> Result<bool, String> {
+    guard(&webview)?;
+    let Some(appdata) = std::env::var_os("APPDATA") else { return Ok(false) };
+    let dir = std::path::Path::new(&appdata).join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+    let Ok(entries) = std::fs::read_dir(dir) else { return Ok(false) };
+    Ok(entries.flatten().any(|e| {
+        let name = e.file_name().to_string_lossy().to_lowercase();
+        name.starts_with("respawn") && name.ends_with(".lnk")
+    }))
 }
 
 /// The toolbar's Help (?) button: tour, what's new, updates, uninstall.
@@ -1726,6 +1758,8 @@ async fn help_menu(app: AppHandle, webview: Webview) -> Result<(), String> {
                     &MenuItem::with_id(&a, "help:whatsnew", "What's new", true, None::<&str>)?,
                     &PredefinedMenuItem::separator(&a)?,
                     &MenuItem::with_id(&a, "help:update", "Check for updates…", true, None::<&str>)?,
+                    &PredefinedMenuItem::separator(&a)?,
+                    &MenuItem::with_id(&a, "help:about", "About Respawn", true, None::<&str>)?,
                 ],
             )?;
             if installed {
@@ -1867,6 +1901,7 @@ fn main() {
             discord::discord_navigated,
             run_action,
             app_info,
+            is_pinned_to_taskbar,
             mark_version_seen,
             clancorner::cc_account,
             clancorner::cc_menu,

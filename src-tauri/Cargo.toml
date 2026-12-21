@@ -1,6 +1,6 @@
 [package]
 name = "respawn"
-version = "0.1.8"
+version = "0.1.9"
 description = "Respawn - The Gamers Browser"
 edition = "2021"
 

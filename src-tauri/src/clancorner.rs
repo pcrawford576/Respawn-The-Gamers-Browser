@@ -41,6 +41,8 @@ static ACCOUNT: Mutex<Option<CcAccount>> = Mutex::new(None);
 static PENDING: Mutex<Option<String>> = Mutex::new(None);
 /// The clan and linked account (city) the sidebar last switched to for the tab you're on.
 static FOLLOW: Mutex<Option<(i64, Option<String>)>> = Mutex::new(None);
+/// The saved game account (login slot) the troop calculator panel follows: the last account tab you were on.
+static TROOPS_ACCT: Mutex<Option<u32>> = Mutex::new(None);
 /// A sidebar panel to open once the sign-in finishes.
 static PANEL_AFTER: Mutex<Option<String>> = Mutex::new(None);
 
@@ -148,7 +150,11 @@ pub fn panel_url(app: &AppHandle, panel: &str) -> Option<String> {
     let base = site(app);
     let clan = ACCOUNT.lock().unwrap().as_ref().map(|a| a.clan).unwrap_or(0);
     let tab = match panel {
-        "cc-troops" => return Some(format!("{base}/troops.html")),
+        // The troop calculator opens the profile the game account tab you're on used last.
+        "cc-troops" => {
+            let acct = TROOPS_ACCT.lock().unwrap().map(|s| format!("?rsacct={s}")).unwrap_or_default();
+            return Some(format!("{base}/troops.html{acct}"));
+        }
         "cc-home" => "dashboard",
         "cc-chat" => "chat",
         "cc-events" => "events",
@@ -628,6 +634,36 @@ fn url_encode(s: &str) -> String {
 
 /// The sidebar follows the tab you're on (Pat, Dec 12): a saved account in a clan switches the Clan Corner panels to
 /// that clan, and the Dashboard to its linked account. Called after every tab change; does nothing unless it changed.
+/// The troop calculator keeps a most-recently-used profile list per game account: tells it when you switch to
+/// another saved account's tab (other tabs, like YouTube, leave it on the last account).
+pub fn troops_follow(app: &AppHandle) {
+    let slot = {
+        let st = app.state::<Mutex<Browser>>();
+        let b = st.lock().unwrap();
+        let Some(t) = b.active.and_then(|a| b.tabs.iter().find(|t| t.id == a)) else { return };
+        if !b.settings.saved_accounts.iter().any(|a| a.slot == t.account) {
+            return;
+        }
+        t.account
+    };
+    {
+        let mut cur = TROOPS_ACCT.lock().unwrap();
+        if *cur == Some(slot) {
+            return;
+        }
+        *cur = Some(slot);
+    }
+    send_troops_account(app);
+}
+
+/// Tells the troop calculator panel (if open) which game account it's for.
+pub fn send_troops_account(app: &AppHandle) {
+    let Some(slot) = *TROOPS_ACCT.lock().unwrap() else { return };
+    if let Some(wv) = app.get_webview("side-cc-troops") {
+        let _ = wv.eval(format!("window.__respawnTroopsAccount&&window.__respawnTroopsAccount('{slot}')"));
+    }
+}
+
 pub fn follow_active(app: &AppHandle) {
     let target = {
         let st = app.state::<Mutex<Browser>>();

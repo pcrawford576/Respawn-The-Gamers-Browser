@@ -58,6 +58,33 @@
     show(all.filter((s) => cmp(s.version, info.version) <= 0).slice(0, 5), info.version);
   });
 
+  // Help (?) > About Respawn: the version you have, and that version's notes.
+  const about = $('#about');
+  window.showAbout = async () => {
+    const { info, all } = await load().catch(() => ({ info: { version: '?' }, all: [] }));
+    const mine = all.find((s) => s.version === info.version);
+    $('#about-version').textContent = `Version ${info.version}${mine && mine.date ? ` · released ${mine.date}` : ''}`;
+    $('#about-kind').textContent = info.installed ? 'Installed with Respawn Setup' : 'Running from a build folder (not installed)';
+    $('#about-notes-title').textContent = `What's in version ${info.version}`;
+    $('#about-notes').innerHTML = mine && mine.items.length
+      ? `<ul>${mine.items.map((i) => `<li>${esc(i)}</li>`).join('')}</ul>`
+      : '<p class="muted">No notes for this version.</p>';
+    about.hidden = false;
+    invoke('set_overlay', { open: true });
+  };
+  const closeAbout = () => { if (about.hidden) return; about.hidden = true; invoke('set_overlay', { open: false }); };
+  $('#about-ok').onclick = closeAbout;
+  $('#about-close').onclick = closeAbout;
+  about.addEventListener('click', (e) => { if (e.target === about) closeAbout(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeAbout(); });
+  // Links open as a Respawn tab.
+  about.querySelectorAll('[data-url]').forEach((a) => a.addEventListener('click', (e) => {
+    e.preventDefault();
+    closeAbout();
+    invoke('new_tab', { url: a.dataset.url });
+  }));
+  $('#about-update').onclick = () => { closeAbout(); window.checkForUpdates?.(); };
+
   // On start: only right after an update.
   load().then(({ info, all }) => {
     const v = document.getElementById('app-version');

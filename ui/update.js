@@ -14,7 +14,9 @@
     if (e.payload === 'tour') window.startTour?.();
     else if (e.payload === 'whatsnew') $('#whatsnew-from-settings')?.click();
     else if (e.payload === 'update') check();
+    else if (e.payload === 'about') window.showAbout?.();
   });
+  window.checkForUpdates = () => check();
 
   // Release notes: the "- item" lines from changelog.md, anything else as plain text.
   function notes(md) {

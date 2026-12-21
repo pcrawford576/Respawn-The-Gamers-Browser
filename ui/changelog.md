@@ -5,6 +5,13 @@ release.ps1 turns them into the new version's notes when you build.
 
 ## Unreleased
 
+## 0.1.9 - 2026-12-21
+- Troop Stack Calculator sidebar: each saved game account remembers the profiles it uses. Switch to an account's tab and its last profile opens at the top of the list, with the others it has used next (most recent first), then the rest.
+- Rearranging the Troop Stack Calculator's cards works in the sidebar: press a card, move it, and let go where it goes (the page scrolls when you hold a card near the top or bottom).
+- Drag and drop now works on web pages in tabs and sidebar panels (for example dragging files into Discord); it used to show a "not allowed" cursor.
+- A one-time tip in the status bar shows how to pin Respawn to the taskbar (Windows only lets you pin it yourself). It isn't shown if Respawn is already pinned.
+- Help (?) → About Respawn: shows the version you have installed and what's in it, with Check for updates and links to all releases.
+
 ## 0.1.8 - 2026-12-21
 - New installer: Respawn Setup replaces the Windows installer. It installs into the same folder as before (%LOCALAPPDATA%\Respawn) and replaces the old copy in place, so your settings, saved accounts, logins and tabs stay right where they are. No admin rights needed. It adds a desktop icon and a Respawn folder in the Start menu (Respawn, Uninstall Respawn).
 - Help (?) is now a menu: Take the tour, What's new, Check for updates… and Uninstall Respawn….

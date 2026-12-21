@@ -133,6 +133,12 @@
     <div class="stat"><span class="k">Blocking</span><span id="block-text" class="mono">—</span></div>
     <div class="spacer"></div>
     <div class="hints mono" id="hints"></div>
+    <!-- One-time tip (pintip.js): Windows only lets you pin a program to the taskbar yourself -->
+    <div id="pin-tip" hidden>
+      <span class="pin-arrow" aria-hidden="true">↓</span>
+      <span>Keep Respawn handy: right-click the Respawn icon on your taskbar and choose <b>Pin to taskbar</b>.</span>
+      <button type="button" id="pin-tip-ok">Got it</button>
+    </div>
   </footer>
 
   <!-- Settings modal -->
@@ -338,6 +344,40 @@
   </div>
 
   <!-- What's new (shown after an update) -->
+  <!-- Help (?) > About Respawn: the version you have and its notes (whatsnew.js) -->
+  <div id="about" class="modal" hidden>
+    <div class="sheet">
+      <div class="sheet-head">
+        <h2>About Respawn</h2>
+        <button class="icon-btn" id="about-close" title="Close">
+          <svg viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </div>
+      <div class="about-top">
+        <img src="logo.png" alt="" class="about-logo">
+        <div>
+          <div class="about-name">Respawn <span>· The Gamers Browser</span></div>
+          <div class="about-ver mono" id="about-version"></div>
+          <div class="muted" id="about-kind"></div>
+        </div>
+      </div>
+      <div class="about-notes">
+        <h3 id="about-notes-title">In this version</h3>
+        <div id="about-notes"></div>
+      </div>
+      <div class="sheet-foot">
+        <span class="about-links">
+          <a href="#" data-url="https://github.com/pcrawford576/Respawn-The-Gamers-Browser/releases">All releases</a>
+          <a href="#" data-url="https://github.com/pcrawford576/Respawn-The-Gamers-Browser">GitHub</a>
+        </span>
+        <span>
+          <button id="about-update">Check for updates</button>
+          <button id="about-ok" class="primary">OK</button>
+        </span>
+      </div>
+    </div>
+  </div>
+
   <div id="whatsnew" class="modal" hidden>
     <div class="sheet">
       <div class="sheet-head">
@@ -386,5 +426,6 @@
   <script src="capture.js"></script>
   <script src="whatsnew.js"></script>
   <script src="update.js"></script>
+  <script src="pintip.js"></script>
 </body>
 </html>
