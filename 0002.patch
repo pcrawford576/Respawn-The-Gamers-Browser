@@ -1,0 +1,98 @@
+From c5f2c39e3602d0ac06d389b37f430fa2fc8f3b51 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 23 Dec 2026 23:52:56 -0600
+Subject: [PATCH 2/4] Clan picker: simple mode (click a clan to go to it) or
+ account submenus
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_013RPJuT63x654L6ktDg9byp
+---
+ src-tauri/src/main.rs     | 22 ++++++++++++++++++----
+ src-tauri/src/settings.rs |  3 +++
+ 2 files changed, 21 insertions(+), 4 deletions(-)
+
+diff --git a/src-tauri/src/main.rs b/src-tauri/src/main.rs
+index 7523d8d..e6a0963 100644
+--- a/src-tauri/src/main.rs
++++ b/src-tauri/src/main.rs
+@@ -1085,7 +1085,7 @@ fn open_accounts(tabs: &[Tab], active: Option<u32>, s: &Settings, group: i64) ->
+ #[tauri::command]
+ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String> {
+     guard(&webview)?;
+-    let (groups, current, all, last_names) = {
++    let (groups, current, all, last_names, submenus) = {
+         let st = app.state::<Mutex<Browser>>();
+         let b = st.lock().unwrap();
+         let current = b.active.and_then(|a| b.tabs.iter().find(|t| t.id == a)).map(|t| settings::tab_group(&b.settings, t.account));
+@@ -1109,7 +1109,7 @@ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String>
+             .iter()
+             .filter_map(|(id, ..)| clan_go_target(&b.tabs, &b.settings, *id).map(|(_, name)| (*id, name)))
+             .collect();
+-        (groups, current, b.settings.tabs_all, last_names)
++        (groups, current, b.settings.tabs_all, last_names, b.settings.clan_submenus)
+     };
+     let a = app.clone();
+     app.run_on_main_thread(move || {
+@@ -1117,7 +1117,11 @@ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String>
+             let menu = Menu::new(&a)?;
+             for (id, name, open, accounts, closed) in &groups {
+                 let label = format!("{name}   ({open} open)");
+-                if accounts.is_empty() && closed.is_empty() {
++                if !submenus {
++                    // Simple mode: click the clan to go to it (the account you were last on there).
++                    let usable = *open > 0 || last_names.contains_key(id);
++                    menu.append(&CheckMenuItem::with_id(&a, format!("ctab:go:{id}"), label, usable, current == Some(*id), None::<&str>)?)?;
++                } else if accounts.is_empty() && closed.is_empty() {
+                     menu.append(&CheckMenuItem::with_id(&a, format!("ctab:go:{id}"), label, *open > 0, current == Some(*id), None::<&str>)?)?;
+                 } else {
+                     // The accounts open in this clan (pick one to go to it), then the saved ones that aren't open yet.
+@@ -1144,6 +1148,7 @@ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String>
+             }
+             menu.append(&PredefinedMenuItem::separator(&a)?)?;
+             menu.append(&CheckMenuItem::with_id(&a, "ctab:all", "Show all tabs", true, all, None::<&str>)?)?;
++            menu.append(&CheckMenuItem::with_id(&a, "ctab:submenus", "Pick accounts from a submenu", true, submenus, None::<&str>)?)?;
+             menu.append(&MenuItem::with_id(&a, "acct:manage", "Manage saved accounts…", true, None::<&str>)?)?;
+             Ok(menu)
+         };
+@@ -1190,7 +1195,16 @@ fn handle_clan_tabs_menu(app: &AppHandle, menu_id: &str) {
+     let app = app.clone();
+     let rest = rest.to_string();
+     tauri::async_runtime::spawn(async move {
+-        if rest == "all" {
++        if rest == "submenus" {
++            let s = {
++                let st = app.state::<Mutex<Browser>>();
++                let mut b = st.lock().unwrap();
++                b.settings.clan_submenus = !b.settings.clan_submenus;
++                b.settings.clone()
++            };
++            settings::save(&app, &s);
++            emit_state(&app);
++        } else if rest == "all" {
+             let s = {
+                 let st = app.state::<Mutex<Browser>>();
+                 let mut b = st.lock().unwrap();
+diff --git a/src-tauri/src/settings.rs b/src-tauri/src/settings.rs
+index 6bc9fa5..af3f6b2 100644
+--- a/src-tauri/src/settings.rs
++++ b/src-tauri/src/settings.rs
+@@ -85,6 +85,8 @@ pub struct Settings {
+     pub tabs_all: bool,
+     /// Per clan: the saved account (slot) you were last on, so "Go to this clan" can reopen it.
+     pub clan_last_account: std::collections::BTreeMap<i64, u32>,
++    /// Clan picker: each clan opens a submenu of its accounts (true), or clicking a clan just goes to it (false).
++    pub clan_submenus: bool,
+ }
+ 
+ impl Default for Settings {
+@@ -120,6 +122,7 @@ impl Default for Settings {
+             clan_order: vec![],
+             tabs_all: false,
+             clan_last_account: Default::default(),
++            clan_submenus: true,
+         }
+     }
+ }
+-- 
+2.43.0
+

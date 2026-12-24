@@ -1,0 +1,136 @@
+From d4a3ad4a5755a995162fd447ebc4d9aefe2ac89a Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 00:35:49 -0600
+Subject: [PATCH 4/4] Add debug.ps1 and debug-only developer tools in the Help
+ menu; changelog notes
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_013RPJuT63x654L6ktDg9byp
+---
+ debug.ps1             | 61 +++++++++++++++++++++++++++++++++++++++++++
+ src-tauri/src/main.rs | 18 +++++++++++++
+ ui/changelog.md       |  4 +++
+ 3 files changed, 83 insertions(+)
+ create mode 100644 debug.ps1
+
+diff --git a/debug.ps1 b/debug.ps1
+new file mode 100644
+index 0000000..3316ca3
+--- /dev/null
++++ b/debug.ps1
+@@ -0,0 +1,61 @@
++# Respawn debug build
++#   Runs Respawn from this folder as a debug build:
++#     - a console window shows Respawn's log and any errors (with full backtraces)
++#     - Help (?) gets two extra items: "Debug: developer tools for this tab" and
++#       "Debug: developer tools for the browser bar" (WebView2's inspector: Console, Elements, Network)
++#     - changes to ui\ files reload, and changes to src-tauri\ code rebuild and restart it
++#   Close the window (or press Ctrl+C in this console) to stop.
++#
++# Run from the respawn folder:
++#   powershell -ExecutionPolicy Bypass -File .\debug.ps1
++#
++# By default the debug build uses your real settings, saved accounts and logins, so close your
++# normal Respawn first. Add -Separate to give it its own, empty data instead
++# (kept in src-tauri\target\debug\data; delete that folder to start fresh again):
++#   powershell -ExecutionPolicy Bypass -File .\debug.ps1 -Separate
++
++param(
++    [switch]$Separate
++)
++$ErrorActionPreference = 'Stop'
++$root = $PSScriptRoot
++
++if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
++    throw 'Rust (cargo) is not installed. Get it from https://rustup.rs, then reopen PowerShell.'
++}
++& cargo tauri --version *> $null
++if ($LASTEXITCODE -ne 0) {
++    Write-Host 'Installing the Tauri command (one time only)...' -ForegroundColor Yellow
++    cargo install tauri-cli --version "^2" --locked
++    if ($LASTEXITCODE -ne 0) { throw 'Could not install tauri-cli.' }
++}
++
++$dataDir = Join-Path $root 'src-tauri\target\debug\data'
++if ($Separate) {
++    # A "data" folder next to the exe makes Respawn keep everything there (see src-tauri\src\portable.rs).
++    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
++    Write-Host "Debug build with its own data: $dataDir" -ForegroundColor Cyan
++} else {
++    if (Test-Path $dataDir) { Remove-Item -Recurse -Force $dataDir }
++    $running = Get-Process -Name 'respawn' -ErrorAction SilentlyContinue |
++        Where-Object { $_.Path -and -not $_.Path.StartsWith((Join-Path $root 'src-tauri\target'), 'OrdinalIgnoreCase') }
++    if ($running) {
++        $answer = Read-Host 'Your normal Respawn is open and uses the same accounts. Close it now? (y/n)'
++        if ($answer -match '^[yY]') {
++            $running | Stop-Process -Force
++            Start-Sleep -Seconds 1
++        } else {
++            Write-Host 'Close Respawn first, or run with -Separate.' -ForegroundColor Yellow
++            exit 1
++        }
++    }
++    Write-Host 'Debug build with your real settings, accounts and logins.' -ForegroundColor Cyan
++}
++
++$env:RUST_BACKTRACE = '1'
++Push-Location (Join-Path $root 'src-tauri')
++try {
++    cargo tauri dev
++} finally {
++    Pop-Location
++}
+diff --git a/src-tauri/src/main.rs b/src-tauri/src/main.rs
+index ad61f75..81c554d 100644
+--- a/src-tauri/src/main.rs
++++ b/src-tauri/src/main.rs
+@@ -1901,6 +1901,12 @@ async fn help_menu(app: AppHandle, webview: Webview) -> Result<(), String> {
+                 menu.append(&PredefinedMenuItem::separator(&a)?)?;
+                 menu.append(&MenuItem::with_id(&a, "help:uninstall", "Uninstall Respawn…", true, None::<&str>)?)?;
+             }
++            // Debug builds only (debug.ps1): inspect the browser bar or the page in the current tab.
++            if cfg!(debug_assertions) {
++                menu.append(&PredefinedMenuItem::separator(&a)?)?;
++                menu.append(&MenuItem::with_id(&a, "help:devtools-tab", "Debug: developer tools for this tab", true, None::<&str>)?)?;
++                menu.append(&MenuItem::with_id(&a, "help:devtools-ui", "Debug: developer tools for the browser bar", true, None::<&str>)?)?;
++            }
+             Ok(menu)
+         };
+         if let (Ok(menu), Some(win)) = (build(), a.get_window("main")) {
+@@ -1921,6 +1927,18 @@ fn handle_help_menu(app: &AppHandle, menu_id: &str) {
+                 }
+             }
+         }
++        // Debug builds only: open WebView2's developer tools.
++        #[cfg(debug_assertions)]
++        "devtools-tab" | "devtools-ui" => {
++            let label = if item == "devtools-ui" {
++                Some("ui".to_string())
++            } else {
++                app.state::<Mutex<Browser>>().lock().unwrap().active.map(|id| format!("tab-{id}"))
++            };
++            if let Some(wv) = label.and_then(|l| app.get_webview(&l)) {
++                wv.open_devtools();
++            }
++        }
+         // The rest happen in the browser bar (tour, what's new, update window).
+         other => {
+             let _ = app.emit("help", other.to_string());
+diff --git a/ui/changelog.md b/ui/changelog.md
+index 25fc80a..a2daf74 100644
+--- a/ui/changelog.md
++++ b/ui/changelog.md
+@@ -4,6 +4,10 @@ Write notes for the next build under "Unreleased" (one "- " line per change).
+ release.ps1 turns them into the new version's notes when you build.
+ 
+ ## Unreleased
++- Clan picker: "Go to this clan" at the top of each clan's list takes you to the account you were last on there, and opens it if it's closed. Respawn remembers each clan's last account.
++- Clan picker: two modes. With "Pick accounts from a submenu" ticked, each clan opens a list of its accounts; untick it to just click a clan and go straight to it.
++- Clan picker: each account in a clan's list says whether it's open or closed (open ones first).
++- For developers: debug.ps1 runs a debug build with a console window and developer tools (Help → Debug).
+ 
+ ## 0.1.12 - 2026-12-24
+ - Added 2 different modes to the clan and account selection
+-- 
+2.43.0
+

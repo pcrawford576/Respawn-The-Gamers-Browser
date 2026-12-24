@@ -1,0 +1,35 @@
+From 18317b783772d933a3fbbaeecda4f77d315a3010 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 00:32:07 -0600
+Subject: [PATCH 3/4] Clan picker: mark each account in the submenu as open or
+ closed
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_013RPJuT63x654L6ktDg9byp
+---
+ src-tauri/src/main.rs | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src-tauri/src/main.rs b/src-tauri/src/main.rs
+index e6a0963..ad61f75 100644
+--- a/src-tauri/src/main.rs
++++ b/src-tauri/src/main.rs
+@@ -1135,13 +1135,13 @@ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String>
+                     sub.append(&MenuItem::with_id(&a, format!("ctab:go:{id}"), go, true, None::<&str>)?)?;
+                     sub.append(&PredefinedMenuItem::separator(&a)?)?;
+                     for (tab, acc, here) in accounts {
+-                        sub.append(&CheckMenuItem::with_id(&a, format!("ctab:tab:{tab}"), acc, true, *here, None::<&str>)?)?;
++                        sub.append(&CheckMenuItem::with_id(&a, format!("ctab:tab:{tab}"), format!("{acc}   (open)"), true, *here, None::<&str>)?)?;
+                     }
+                     if !accounts.is_empty() && !closed.is_empty() {
+                         sub.append(&PredefinedMenuItem::separator(&a)?)?;
+                     }
+                     for acc in closed {
+-                        sub.append(&MenuItem::with_id(&a, format!("acct:open:{}", acc.slot), format!("Open {}", acc.name), true, None::<&str>)?)?;
++                        sub.append(&MenuItem::with_id(&a, format!("acct:open:{}", acc.slot), format!("{}   (closed)", acc.name), true, None::<&str>)?)?;
+                     }
+                     menu.append(&sub)?;
+                 }
+-- 
+2.43.0
+
