@@ -85,6 +85,8 @@ pub struct Settings {
     pub tabs_all: bool,
     /// Per clan: the saved account (slot) you were last on, so "Go to this clan" can reopen it.
     pub clan_last_account: std::collections::BTreeMap<i64, u32>,
+    /// Clan picker: each clan opens a submenu of its accounts (true), or clicking a clan just goes to it (false).
+    pub clan_submenus: bool,
 }
 
 impl Default for Settings {
@@ -120,6 +122,7 @@ impl Default for Settings {
             clan_order: vec![],
             tabs_all: false,
             clan_last_account: Default::default(),
+            clan_submenus: true,
         }
     }
 }
