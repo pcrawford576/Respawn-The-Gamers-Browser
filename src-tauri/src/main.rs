@@ -936,13 +936,27 @@ fn do_activate_tab(app: &AppHandle, id: u32) {
         b.active = Some(id);
         let t = b.tabs.iter_mut().find(|t| t.id == id).unwrap();
         t.last_active = now;
-        if t.discarded {
+        let slot = t.account;
+        let wake = if t.discarded {
             t.discarded = false;
             Some(t.url.clone())
         } else {
             None
-        }
+        };
+        // Remember this as the clan's last account (for "Go to this clan").
+        let group = settings::tab_group(&b.settings, slot);
+        let remembered = if group != 0 && b.settings.clan_last_account.get(&group) != Some(&slot) {
+            b.settings.clan_last_account.insert(group, slot);
+            Some(b.settings.clone())
+        } else {
+            None
+        };
+        (wake, remembered)
     };
+    let (wake, remembered) = wake;
+    if let Some(s) = remembered {
+        settings::save(app, &s);
+    }
     if let Some(url) = wake {
         spawn_tab_webview(app, id, &url);
     }
@@ -1071,7 +1085,7 @@ fn open_accounts(tabs: &[Tab], active: Option<u32>, s: &Settings, group: i64) ->
 #[tauri::command]
 async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String> {
     guard(&webview)?;
-    let (groups, current, all) = {
+    let (groups, current, all, last_names) = {
         let st = app.state::<Mutex<Browser>>();
         let b = st.lock().unwrap();
         let current = b.active.and_then(|a| b.tabs.iter().find(|t| t.id == a)).map(|t| settings::tab_group(&b.settings, t.account));
@@ -1090,7 +1104,12 @@ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String> 
             })
             .filter(|(id, _, open, _, closed)| *open > 0 || !closed.is_empty() || *id == 0)
             .collect();
-        (groups, current, b.settings.tabs_all)
+        // Per clan: the name of the account "Go to this clan" will take you to.
+        let last_names: std::collections::HashMap<i64, String> = groups
+            .iter()
+            .filter_map(|(id, ..)| clan_go_target(&b.tabs, &b.settings, *id).map(|(_, name)| (*id, name)))
+            .collect();
+        (groups, current, b.settings.tabs_all, last_names)
     };
     let a = app.clone();
     app.run_on_main_thread(move || {
@@ -1104,6 +1123,13 @@ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String> 
                     // The accounts open in this clan (pick one to go to it), then the saved ones that aren't open yet.
                     let label = if current == Some(*id) { format!("✓ {label}") } else { label };
                     let sub = Submenu::new(&a, label, true)?;
+                    // Top: go to the clan, on the account you were last on there.
+                    let go = match last_names.get(id) {
+                        Some(acc) => format!("Go to this clan   ({acc})"),
+                        None => "Go to this clan".to_string(),
+                    };
+                    sub.append(&MenuItem::with_id(&a, format!("ctab:go:{id}"), go, true, None::<&str>)?)?;
+                    sub.append(&PredefinedMenuItem::separator(&a)?)?;
                     for (tab, acc, here) in accounts {
                         sub.append(&CheckMenuItem::with_id(&a, format!("ctab:tab:{tab}"), acc, true, *here, None::<&str>)?)?;
                     }
@@ -1128,6 +1154,37 @@ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String> 
     .map_err(|e| e.to_string())
 }
 
+/// Where "Go to this clan" goes.
+enum ClanGo {
+    /// An open tab: switch to it.
+    Tab(u32),
+    /// A saved account with no open tab: open it.
+    Account(u32),
+}
+
+/// "Go to this clan": the clan's most recently used open tab; with none open, the account you were last on
+/// there (or its first saved account). Also returns that account's name for the menu.
+fn clan_go_target(tabs: &[Tab], s: &settings::Settings, group: i64) -> Option<(ClanGo, String)> {
+    let name_of = |slot: u32, fallback: &str| {
+        s.saved_accounts.iter().find(|a| a.slot == slot).map(|a| a.name.clone()).unwrap_or_else(|| fallback.to_string())
+    };
+    if let Some(t) = tabs.iter().filter(|t| settings::tab_group(s, t.account) == group).max_by_key(|t| t.last_active) {
+        let fallback = t.name.clone().unwrap_or_else(|| t.title.clone());
+        return Some((ClanGo::Tab(t.id), name_of(t.account, &fallback)));
+    }
+    if group == 0 {
+        return None;
+    }
+    let in_clan = |slot: u32| s.saved_accounts.iter().any(|a| a.slot == slot && a.clan_id == group);
+    let slot = s
+        .clan_last_account
+        .get(&group)
+        .copied()
+        .filter(|slot| in_clan(*slot))
+        .or_else(|| s.saved_accounts.iter().find(|a| a.clan_id == group).map(|a| a.slot))?;
+    Some((ClanGo::Account(slot), name_of(slot, "")))
+}
+
 fn handle_clan_tabs_menu(app: &AppHandle, menu_id: &str) {
     let Some(rest) = menu_id.strip_prefix("ctab:") else { return };
     let app = app.clone();
@@ -1145,18 +1202,15 @@ fn handle_clan_tabs_menu(app: &AppHandle, menu_id: &str) {
         } else if let Some(id) = rest.strip_prefix("tab:").and_then(|s| s.parse::<u32>().ok()) {
             do_activate_tab(&app, id);
         } else if let Some(group) = rest.strip_prefix("go:").and_then(|s| s.parse::<i64>().ok()) {
-            // The clan's most recently used tab.
-            let id = {
+            let target = {
                 let st = app.state::<Mutex<Browser>>();
                 let b = st.lock().unwrap();
-                b.tabs
-                    .iter()
-                    .filter(|t| settings::tab_group(&b.settings, t.account) == group)
-                    .max_by_key(|t| t.last_active)
-                    .map(|t| t.id)
+                clan_go_target(&b.tabs, &b.settings, group).map(|(t, _)| t)
             };
-            if let Some(id) = id {
-                do_activate_tab(&app, id);
+            match target {
+                Some(ClanGo::Tab(id)) => do_activate_tab(&app, id),
+                Some(ClanGo::Account(slot)) => open_account(&app, slot),
+                None => {}
             }
         }
     });

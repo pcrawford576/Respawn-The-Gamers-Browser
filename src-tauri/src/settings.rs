@@ -83,6 +83,8 @@ pub struct Settings {
     pub clan_order: Vec<i64>,
     /// The tab strip shows every tab instead of only the clan of the tab you're on.
     pub tabs_all: bool,
+    /// Per clan: the saved account (slot) you were last on, so "Go to this clan" can reopen it.
+    pub clan_last_account: std::collections::BTreeMap<i64, u32>,
 }
 
 impl Default for Settings {
@@ -117,6 +119,7 @@ impl Default for Settings {
             panel_widths: Default::default(),
             clan_order: vec![],
             tabs_all: false,
+            clan_last_account: Default::default(),
         }
     }
 }
