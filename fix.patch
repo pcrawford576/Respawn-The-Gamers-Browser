@@ -1,0 +1,608 @@
+From 3a0ca14744d8eb799481a5c0a4473fc435fa2b70 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 00:35:49 -0600
+Subject: [PATCH] Add debug.ps1 and debug-only developer tools; changelog
+ notes; remove patch files committed by mistake
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_013RPJuT63x654L6ktDg9byp
+---
+ 0001.patch            | 171 ------------------------------------------
+ 0002.patch            |  98 ------------------------
+ 0003.patch            |  35 ---------
+ 0004.patch            | 136 ---------------------------------
+ debug.ps1             |  61 +++++++++++++++
+ src-tauri/src/main.rs |  18 +++++
+ ui/changelog.md       |   4 +
+ 7 files changed, 83 insertions(+), 440 deletions(-)
+ delete mode 100644 0001.patch
+ delete mode 100644 0002.patch
+ delete mode 100644 0003.patch
+ delete mode 100644 0004.patch
+ create mode 100644 debug.ps1
+
+diff --git a/0001.patch b/0001.patch
+deleted file mode 100644
+index 97290c9..0000000
+--- a/0001.patch
++++ /dev/null
+@@ -1,171 +0,0 @@
+-From 97598d99669dfe821c1091f490de690b3e0cf656 Mon Sep 17 00:00:00 2001
+-From: Claude <noreply@anthropic.com>
+-Date: Wed, 23 Dec 2026 23:42:59 -0600
+-Subject: [PATCH 1/4] Clan picker: 'Go to this clan' opens the last account you
+- used there
+-
+-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+-Claude-Session: https://claude.ai/code/session_013RPJuT63x654L6ktDg9byp
+----
+- src-tauri/src/main.rs     | 80 ++++++++++++++++++++++++++++++++-------
+- src-tauri/src/settings.rs |  3 ++
+- 2 files changed, 70 insertions(+), 13 deletions(-)
+-
+-diff --git a/src-tauri/src/main.rs b/src-tauri/src/main.rs
+-index 033d6b8..7523d8d 100644
+---- a/src-tauri/src/main.rs
+-+++ b/src-tauri/src/main.rs
+-@@ -936,13 +936,27 @@ fn do_activate_tab(app: &AppHandle, id: u32) {
+-         b.active = Some(id);
+-         let t = b.tabs.iter_mut().find(|t| t.id == id).unwrap();
+-         t.last_active = now;
+--        if t.discarded {
+-+        let slot = t.account;
+-+        let wake = if t.discarded {
+-             t.discarded = false;
+-             Some(t.url.clone())
+-         } else {
+-             None
+--        }
+-+        };
+-+        // Remember this as the clan's last account (for "Go to this clan").
+-+        let group = settings::tab_group(&b.settings, slot);
+-+        let remembered = if group != 0 && b.settings.clan_last_account.get(&group) != Some(&slot) {
+-+            b.settings.clan_last_account.insert(group, slot);
+-+            Some(b.settings.clone())
+-+        } else {
+-+            None
+-+        };
+-+        (wake, remembered)
+-     };
+-+    let (wake, remembered) = wake;
+-+    if let Some(s) = remembered {
+-+        settings::save(app, &s);
+-+    }
+-     if let Some(url) = wake {
+-         spawn_tab_webview(app, id, &url);
+-     }
+-@@ -1071,7 +1085,7 @@ fn open_accounts(tabs: &[Tab], active: Option<u32>, s: &Settings, group: i64) ->
+- #[tauri::command]
+- async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String> {
+-     guard(&webview)?;
+--    let (groups, current, all) = {
+-+    let (groups, current, all, last_names) = {
+-         let st = app.state::<Mutex<Browser>>();
+-         let b = st.lock().unwrap();
+-         let current = b.active.and_then(|a| b.tabs.iter().find(|t| t.id == a)).map(|t| settings::tab_group(&b.settings, t.account));
+-@@ -1090,7 +1104,12 @@ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String>
+-             })
+-             .filter(|(id, _, open, _, closed)| *open > 0 || !closed.is_empty() || *id == 0)
+-             .collect();
+--        (groups, current, b.settings.tabs_all)
+-+        // Per clan: the name of the account "Go to this clan" will take you to.
+-+        let last_names: std::collections::HashMap<i64, String> = groups
+-+            .iter()
+-+            .filter_map(|(id, ..)| clan_go_target(&b.tabs, &b.settings, *id).map(|(_, name)| (*id, name)))
+-+            .collect();
+-+        (groups, current, b.settings.tabs_all, last_names)
+-     };
+-     let a = app.clone();
+-     app.run_on_main_thread(move || {
+-@@ -1104,6 +1123,13 @@ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String>
+-                     // The accounts open in this clan (pick one to go to it), then the saved ones that aren't open yet.
+-                     let label = if current == Some(*id) { format!("✓ {label}") } else { label };
+-                     let sub = Submenu::new(&a, label, true)?;
+-+                    // Top: go to the clan, on the account you were last on there.
+-+                    let go = match last_names.get(id) {
+-+                        Some(acc) => format!("Go to this clan   ({acc})"),
+-+                        None => "Go to this clan".to_string(),
+-+                    };
+-+                    sub.append(&MenuItem::with_id(&a, format!("ctab:go:{id}"), go, true, None::<&str>)?)?;
+-+                    sub.append(&PredefinedMenuItem::separator(&a)?)?;
+-                     for (tab, acc, here) in accounts {
+-                         sub.append(&CheckMenuItem::with_id(&a, format!("ctab:tab:{tab}"), acc, true, *here, None::<&str>)?)?;
+-                     }
+-@@ -1128,6 +1154,37 @@ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String>
+-     .map_err(|e| e.to_string())
+- }
+- 
+-+/// Where "Go to this clan" goes.
+-+enum ClanGo {
+-+    /// An open tab: switch to it.
+-+    Tab(u32),
+-+    /// A saved account with no open tab: open it.
+-+    Account(u32),
+-+}
+-+
+-+/// "Go to this clan": the clan's most recently used open tab; with none open, the account you were last on
+-+/// there (or its first saved account). Also returns that account's name for the menu.
+-+fn clan_go_target(tabs: &[Tab], s: &settings::Settings, group: i64) -> Option<(ClanGo, String)> {
+-+    let name_of = |slot: u32, fallback: &str| {
+-+        s.saved_accounts.iter().find(|a| a.slot == slot).map(|a| a.name.clone()).unwrap_or_else(|| fallback.to_string())
+-+    };
+-+    if let Some(t) = tabs.iter().filter(|t| settings::tab_group(s, t.account) == group).max_by_key(|t| t.last_active) {
+-+        let fallback = t.name.clone().unwrap_or_else(|| t.title.clone());
+-+        return Some((ClanGo::Tab(t.id), name_of(t.account, &fallback)));
+-+    }
+-+    if group == 0 {
+-+        return None;
+-+    }
+-+    let in_clan = |slot: u32| s.saved_accounts.iter().any(|a| a.slot == slot && a.clan_id == group);
+-+    let slot = s
+-+        .clan_last_account
+-+        .get(&group)
+-+        .copied()
+-+        .filter(|slot| in_clan(*slot))
+-+        .or_else(|| s.saved_accounts.iter().find(|a| a.clan_id == group).map(|a| a.slot))?;
+-+    Some((ClanGo::Account(slot), name_of(slot, "")))
+-+}
+-+
+- fn handle_clan_tabs_menu(app: &AppHandle, menu_id: &str) {
+-     let Some(rest) = menu_id.strip_prefix("ctab:") else { return };
+-     let app = app.clone();
+-@@ -1145,18 +1202,15 @@ fn handle_clan_tabs_menu(app: &AppHandle, menu_id: &str) {
+-         } else if let Some(id) = rest.strip_prefix("tab:").and_then(|s| s.parse::<u32>().ok()) {
+-             do_activate_tab(&app, id);
+-         } else if let Some(group) = rest.strip_prefix("go:").and_then(|s| s.parse::<i64>().ok()) {
+--            // The clan's most recently used tab.
+--            let id = {
+-+            let target = {
+-                 let st = app.state::<Mutex<Browser>>();
+-                 let b = st.lock().unwrap();
+--                b.tabs
+--                    .iter()
+--                    .filter(|t| settings::tab_group(&b.settings, t.account) == group)
+--                    .max_by_key(|t| t.last_active)
+--                    .map(|t| t.id)
+-+                clan_go_target(&b.tabs, &b.settings, group).map(|(t, _)| t)
+-             };
+--            if let Some(id) = id {
+--                do_activate_tab(&app, id);
+-+            match target {
+-+                Some(ClanGo::Tab(id)) => do_activate_tab(&app, id),
+-+                Some(ClanGo::Account(slot)) => open_account(&app, slot),
+-+                None => {}
+-             }
+-         }
+-     });
+-diff --git a/src-tauri/src/settings.rs b/src-tauri/src/settings.rs
+-index ef1575e..6bc9fa5 100644
+---- a/src-tauri/src/settings.rs
+-+++ b/src-tauri/src/settings.rs
+-@@ -83,6 +83,8 @@ pub struct Settings {
+-     pub clan_order: Vec<i64>,
+-     /// The tab strip shows every tab instead of only the clan of the tab you're on.
+-     pub tabs_all: bool,
+-+    /// Per clan: the saved account (slot) you were last on, so "Go to this clan" can reopen it.
+-+    pub clan_last_account: std::collections::BTreeMap<i64, u32>,
+- }
+- 
+- impl Default for Settings {
+-@@ -117,6 +119,7 @@ impl Default for Settings {
+-             panel_widths: Default::default(),
+-             clan_order: vec![],
+-             tabs_all: false,
+-+            clan_last_account: Default::default(),
+-         }
+-     }
+- }
+--- 
+-2.43.0
+-
+diff --git a/0002.patch b/0002.patch
+deleted file mode 100644
+index aedde40..0000000
+--- a/0002.patch
++++ /dev/null
+@@ -1,98 +0,0 @@
+-From c5f2c39e3602d0ac06d389b37f430fa2fc8f3b51 Mon Sep 17 00:00:00 2001
+-From: Claude <noreply@anthropic.com>
+-Date: Wed, 23 Dec 2026 23:52:56 -0600
+-Subject: [PATCH 2/4] Clan picker: simple mode (click a clan to go to it) or
+- account submenus
+-
+-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+-Claude-Session: https://claude.ai/code/session_013RPJuT63x654L6ktDg9byp
+----
+- src-tauri/src/main.rs     | 22 ++++++++++++++++++----
+- src-tauri/src/settings.rs |  3 +++
+- 2 files changed, 21 insertions(+), 4 deletions(-)
+-
+-diff --git a/src-tauri/src/main.rs b/src-tauri/src/main.rs
+-index 7523d8d..e6a0963 100644
+---- a/src-tauri/src/main.rs
+-+++ b/src-tauri/src/main.rs
+-@@ -1085,7 +1085,7 @@ fn open_accounts(tabs: &[Tab], active: Option<u32>, s: &Settings, group: i64) ->
+- #[tauri::command]
+- async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String> {
+-     guard(&webview)?;
+--    let (groups, current, all, last_names) = {
+-+    let (groups, current, all, last_names, submenus) = {
+-         let st = app.state::<Mutex<Browser>>();
+-         let b = st.lock().unwrap();
+-         let current = b.active.and_then(|a| b.tabs.iter().find(|t| t.id == a)).map(|t| settings::tab_group(&b.settings, t.account));
+-@@ -1109,7 +1109,7 @@ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String>
+-             .iter()
+-             .filter_map(|(id, ..)| clan_go_target(&b.tabs, &b.settings, *id).map(|(_, name)| (*id, name)))
+-             .collect();
+--        (groups, current, b.settings.tabs_all, last_names)
+-+        (groups, current, b.settings.tabs_all, last_names, b.settings.clan_submenus)
+-     };
+-     let a = app.clone();
+-     app.run_on_main_thread(move || {
+-@@ -1117,7 +1117,11 @@ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String>
+-             let menu = Menu::new(&a)?;
+-             for (id, name, open, accounts, closed) in &groups {
+-                 let label = format!("{name}   ({open} open)");
+--                if accounts.is_empty() && closed.is_empty() {
+-+                if !submenus {
+-+                    // Simple mode: click the clan to go to it (the account you were last on there).
+-+                    let usable = *open > 0 || last_names.contains_key(id);
+-+                    menu.append(&CheckMenuItem::with_id(&a, format!("ctab:go:{id}"), label, usable, current == Some(*id), None::<&str>)?)?;
+-+                } else if accounts.is_empty() && closed.is_empty() {
+-                     menu.append(&CheckMenuItem::with_id(&a, format!("ctab:go:{id}"), label, *open > 0, current == Some(*id), None::<&str>)?)?;
+-                 } else {
+-                     // The accounts open in this clan (pick one to go to it), then the saved ones that aren't open yet.
+-@@ -1144,6 +1148,7 @@ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String>
+-             }
+-             menu.append(&PredefinedMenuItem::separator(&a)?)?;
+-             menu.append(&CheckMenuItem::with_id(&a, "ctab:all", "Show all tabs", true, all, None::<&str>)?)?;
+-+            menu.append(&CheckMenuItem::with_id(&a, "ctab:submenus", "Pick accounts from a submenu", true, submenus, None::<&str>)?)?;
+-             menu.append(&MenuItem::with_id(&a, "acct:manage", "Manage saved accounts…", true, None::<&str>)?)?;
+-             Ok(menu)
+-         };
+-@@ -1190,7 +1195,16 @@ fn handle_clan_tabs_menu(app: &AppHandle, menu_id: &str) {
+-     let app = app.clone();
+-     let rest = rest.to_string();
+-     tauri::async_runtime::spawn(async move {
+--        if rest == "all" {
+-+        if rest == "submenus" {
+-+            let s = {
+-+                let st = app.state::<Mutex<Browser>>();
+-+                let mut b = st.lock().unwrap();
+-+                b.settings.clan_submenus = !b.settings.clan_submenus;
+-+                b.settings.clone()
+-+            };
+-+            settings::save(&app, &s);
+-+            emit_state(&app);
+-+        } else if rest == "all" {
+-             let s = {
+-                 let st = app.state::<Mutex<Browser>>();
+-                 let mut b = st.lock().unwrap();
+-diff --git a/src-tauri/src/settings.rs b/src-tauri/src/settings.rs
+-index 6bc9fa5..af3f6b2 100644
+---- a/src-tauri/src/settings.rs
+-+++ b/src-tauri/src/settings.rs
+-@@ -85,6 +85,8 @@ pub struct Settings {
+-     pub tabs_all: bool,
+-     /// Per clan: the saved account (slot) you were last on, so "Go to this clan" can reopen it.
+-     pub clan_last_account: std::collections::BTreeMap<i64, u32>,
+-+    /// Clan picker: each clan opens a submenu of its accounts (true), or clicking a clan just goes to it (false).
+-+    pub clan_submenus: bool,
+- }
+- 
+- impl Default for Settings {
+-@@ -120,6 +122,7 @@ impl Default for Settings {
+-             clan_order: vec![],
+-             tabs_all: false,
+-             clan_last_account: Default::default(),
+-+            clan_submenus: true,
+-         }
+-     }
+- }
+--- 
+-2.43.0
+-
+diff --git a/0003.patch b/0003.patch
+deleted file mode 100644
+index 0af1d98..0000000
+--- a/0003.patch
++++ /dev/null
+@@ -1,35 +0,0 @@
+-From 18317b783772d933a3fbbaeecda4f77d315a3010 Mon Sep 17 00:00:00 2001
+-From: Claude <noreply@anthropic.com>
+-Date: Thu, 24 Dec 2026 00:32:07 -0600
+-Subject: [PATCH 3/4] Clan picker: mark each account in the submenu as open or
+- closed
+-
+-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+-Claude-Session: https://claude.ai/code/session_013RPJuT63x654L6ktDg9byp
+----
+- src-tauri/src/main.rs | 4 ++--
+- 1 file changed, 2 insertions(+), 2 deletions(-)
+-
+-diff --git a/src-tauri/src/main.rs b/src-tauri/src/main.rs
+-index e6a0963..ad61f75 100644
+---- a/src-tauri/src/main.rs
+-+++ b/src-tauri/src/main.rs
+-@@ -1135,13 +1135,13 @@ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String>
+-                     sub.append(&MenuItem::with_id(&a, format!("ctab:go:{id}"), go, true, None::<&str>)?)?;
+-                     sub.append(&PredefinedMenuItem::separator(&a)?)?;
+-                     for (tab, acc, here) in accounts {
+--                        sub.append(&CheckMenuItem::with_id(&a, format!("ctab:tab:{tab}"), acc, true, *here, None::<&str>)?)?;
+-+                        sub.append(&CheckMenuItem::with_id(&a, format!("ctab:tab:{tab}"), format!("{acc}   (open)"), true, *here, None::<&str>)?)?;
+-                     }
+-                     if !accounts.is_empty() && !closed.is_empty() {
+-                         sub.append(&PredefinedMenuItem::separator(&a)?)?;
+-                     }
+-                     for acc in closed {
+--                        sub.append(&MenuItem::with_id(&a, format!("acct:open:{}", acc.slot), format!("Open {}", acc.name), true, None::<&str>)?)?;
+-+                        sub.append(&MenuItem::with_id(&a, format!("acct:open:{}", acc.slot), format!("{}   (closed)", acc.name), true, None::<&str>)?)?;
+-                     }
+-                     menu.append(&sub)?;
+-                 }
+--- 
+-2.43.0
+-
+diff --git a/0004.patch b/0004.patch
+deleted file mode 100644
+index 37151b3..0000000
+--- a/0004.patch
++++ /dev/null
+@@ -1,136 +0,0 @@
+-From d4a3ad4a5755a995162fd447ebc4d9aefe2ac89a Mon Sep 17 00:00:00 2001
+-From: Claude <noreply@anthropic.com>
+-Date: Thu, 24 Dec 2026 00:35:49 -0600
+-Subject: [PATCH 4/4] Add debug.ps1 and debug-only developer tools in the Help
+- menu; changelog notes
+-
+-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+-Claude-Session: https://claude.ai/code/session_013RPJuT63x654L6ktDg9byp
+----
+- debug.ps1             | 61 +++++++++++++++++++++++++++++++++++++++++++
+- src-tauri/src/main.rs | 18 +++++++++++++
+- ui/changelog.md       |  4 +++
+- 3 files changed, 83 insertions(+)
+- create mode 100644 debug.ps1
+-
+-diff --git a/debug.ps1 b/debug.ps1
+-new file mode 100644
+-index 0000000..3316ca3
+---- /dev/null
+-+++ b/debug.ps1
+-@@ -0,0 +1,61 @@
+-+# Respawn debug build
+-+#   Runs Respawn from this folder as a debug build:
+-+#     - a console window shows Respawn's log and any errors (with full backtraces)
+-+#     - Help (?) gets two extra items: "Debug: developer tools for this tab" and
+-+#       "Debug: developer tools for the browser bar" (WebView2's inspector: Console, Elements, Network)
+-+#     - changes to ui\ files reload, and changes to src-tauri\ code rebuild and restart it
+-+#   Close the window (or press Ctrl+C in this console) to stop.
+-+#
+-+# Run from the respawn folder:
+-+#   powershell -ExecutionPolicy Bypass -File .\debug.ps1
+-+#
+-+# By default the debug build uses your real settings, saved accounts and logins, so close your
+-+# normal Respawn first. Add -Separate to give it its own, empty data instead
+-+# (kept in src-tauri\target\debug\data; delete that folder to start fresh again):
+-+#   powershell -ExecutionPolicy Bypass -File .\debug.ps1 -Separate
+-+
+-+param(
+-+    [switch]$Separate
+-+)
+-+$ErrorActionPreference = 'Stop'
+-+$root = $PSScriptRoot
+-+
+-+if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+-+    throw 'Rust (cargo) is not installed. Get it from https://rustup.rs, then reopen PowerShell.'
+-+}
+-+& cargo tauri --version *> $null
+-+if ($LASTEXITCODE -ne 0) {
+-+    Write-Host 'Installing the Tauri command (one time only)...' -ForegroundColor Yellow
+-+    cargo install tauri-cli --version "^2" --locked
+-+    if ($LASTEXITCODE -ne 0) { throw 'Could not install tauri-cli.' }
+-+}
+-+
+-+$dataDir = Join-Path $root 'src-tauri\target\debug\data'
+-+if ($Separate) {
+-+    # A "data" folder next to the exe makes Respawn keep everything there (see src-tauri\src\portable.rs).
+-+    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+-+    Write-Host "Debug build with its own data: $dataDir" -ForegroundColor Cyan
+-+} else {
+-+    if (Test-Path $dataDir) { Remove-Item -Recurse -Force $dataDir }
+-+    $running = Get-Process -Name 'respawn' -ErrorAction SilentlyContinue |
+-+        Where-Object { $_.Path -and -not $_.Path.StartsWith((Join-Path $root 'src-tauri\target'), 'OrdinalIgnoreCase') }
+-+    if ($running) {
+-+        $answer = Read-Host 'Your normal Respawn is open and uses the same accounts. Close it now? (y/n)'
+-+        if ($answer -match '^[yY]') {
+-+            $running | Stop-Process -Force
+-+            Start-Sleep -Seconds 1
+-+        } else {
+-+            Write-Host 'Close Respawn first, or run with -Separate.' -ForegroundColor Yellow
+-+            exit 1
+-+        }
+-+    }
+-+    Write-Host 'Debug build with your real settings, accounts and logins.' -ForegroundColor Cyan
+-+}
+-+
+-+$env:RUST_BACKTRACE = '1'
+-+Push-Location (Join-Path $root 'src-tauri')
+-+try {
+-+    cargo tauri dev
+-+} finally {
+-+    Pop-Location
+-+}
+-diff --git a/src-tauri/src/main.rs b/src-tauri/src/main.rs
+-index ad61f75..81c554d 100644
+---- a/src-tauri/src/main.rs
+-+++ b/src-tauri/src/main.rs
+-@@ -1901,6 +1901,12 @@ async fn help_menu(app: AppHandle, webview: Webview) -> Result<(), String> {
+-                 menu.append(&PredefinedMenuItem::separator(&a)?)?;
+-                 menu.append(&MenuItem::with_id(&a, "help:uninstall", "Uninstall Respawn…", true, None::<&str>)?)?;
+-             }
+-+            // Debug builds only (debug.ps1): inspect the browser bar or the page in the current tab.
+-+            if cfg!(debug_assertions) {
+-+                menu.append(&PredefinedMenuItem::separator(&a)?)?;
+-+                menu.append(&MenuItem::with_id(&a, "help:devtools-tab", "Debug: developer tools for this tab", true, None::<&str>)?)?;
+-+                menu.append(&MenuItem::with_id(&a, "help:devtools-ui", "Debug: developer tools for the browser bar", true, None::<&str>)?)?;
+-+            }
+-             Ok(menu)
+-         };
+-         if let (Ok(menu), Some(win)) = (build(), a.get_window("main")) {
+-@@ -1921,6 +1927,18 @@ fn handle_help_menu(app: &AppHandle, menu_id: &str) {
+-                 }
+-             }
+-         }
+-+        // Debug builds only: open WebView2's developer tools.
+-+        #[cfg(debug_assertions)]
+-+        "devtools-tab" | "devtools-ui" => {
+-+            let label = if item == "devtools-ui" {
+-+                Some("ui".to_string())
+-+            } else {
+-+                app.state::<Mutex<Browser>>().lock().unwrap().active.map(|id| format!("tab-{id}"))
+-+            };
+-+            if let Some(wv) = label.and_then(|l| app.get_webview(&l)) {
+-+                wv.open_devtools();
+-+            }
+-+        }
+-         // The rest happen in the browser bar (tour, what's new, update window).
+-         other => {
+-             let _ = app.emit("help", other.to_string());
+-diff --git a/ui/changelog.md b/ui/changelog.md
+-index 25fc80a..a2daf74 100644
+---- a/ui/changelog.md
+-+++ b/ui/changelog.md
+-@@ -4,6 +4,10 @@ Write notes for the next build under "Unreleased" (one "- " line per change).
+- release.ps1 turns them into the new version's notes when you build.
+- 
+- ## Unreleased
+-+- Clan picker: "Go to this clan" at the top of each clan's list takes you to the account you were last on there, and opens it if it's closed. Respawn remembers each clan's last account.
+-+- Clan picker: two modes. With "Pick accounts from a submenu" ticked, each clan opens a list of its accounts; untick it to just click a clan and go straight to it.
+-+- Clan picker: each account in a clan's list says whether it's open or closed (open ones first).
+-+- For developers: debug.ps1 runs a debug build with a console window and developer tools (Help → Debug).
+- 
+- ## 0.1.12 - 2026-12-24
+- - Added 2 different modes to the clan and account selection
+--- 
+-2.43.0
+-
+diff --git a/debug.ps1 b/debug.ps1
+new file mode 100644
+index 0000000..3316ca3
+--- /dev/null
++++ b/debug.ps1
+@@ -0,0 +1,61 @@
++# Respawn debug build
++#   Runs Respawn from this folder as a debug build:
++#     - a console window shows Respawn's log and any errors (with full backtraces)
++#     - Help (?) gets two extra items: "Debug: developer tools for this tab" and
++#       "Debug: developer tools for the browser bar" (WebView2's inspector: Console, Elements, Network)
++#     - changes to ui\ files reload, and changes to src-tauri\ code rebuild and restart it
++#   Close the window (or press Ctrl+C in this console) to stop.
++#
++# Run from the respawn folder:
++#   powershell -ExecutionPolicy Bypass -File .\debug.ps1
++#
++# By default the debug build uses your real settings, saved accounts and logins, so close your
++# normal Respawn first. Add -Separate to give it its own, empty data instead
++# (kept in src-tauri\target\debug\data; delete that folder to start fresh again):
++#   powershell -ExecutionPolicy Bypass -File .\debug.ps1 -Separate
++
++param(
++    [switch]$Separate
++)
++$ErrorActionPreference = 'Stop'
++$root = $PSScriptRoot
++
++if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
++    throw 'Rust (cargo) is not installed. Get it from https://rustup.rs, then reopen PowerShell.'
++}
++& cargo tauri --version *> $null
++if ($LASTEXITCODE -ne 0) {
++    Write-Host 'Installing the Tauri command (one time only)...' -ForegroundColor Yellow
++    cargo install tauri-cli --version "^2" --locked
++    if ($LASTEXITCODE -ne 0) { throw 'Could not install tauri-cli.' }
++}
++
++$dataDir = Join-Path $root 'src-tauri\target\debug\data'
++if ($Separate) {
++    # A "data" folder next to the exe makes Respawn keep everything there (see src-tauri\src\portable.rs).
++    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
++    Write-Host "Debug build with its own data: $dataDir" -ForegroundColor Cyan
++} else {
++    if (Test-Path $dataDir) { Remove-Item -Recurse -Force $dataDir }
++    $running = Get-Process -Name 'respawn' -ErrorAction SilentlyContinue |
++        Where-Object { $_.Path -and -not $_.Path.StartsWith((Join-Path $root 'src-tauri\target'), 'OrdinalIgnoreCase') }
++    if ($running) {
++        $answer = Read-Host 'Your normal Respawn is open and uses the same accounts. Close it now? (y/n)'
++        if ($answer -match '^[yY]') {
++            $running | Stop-Process -Force
++            Start-Sleep -Seconds 1
++        } else {
++            Write-Host 'Close Respawn first, or run with -Separate.' -ForegroundColor Yellow
++            exit 1
++        }
++    }
++    Write-Host 'Debug build with your real settings, accounts and logins.' -ForegroundColor Cyan
++}
++
++$env:RUST_BACKTRACE = '1'
++Push-Location (Join-Path $root 'src-tauri')
++try {
++    cargo tauri dev
++} finally {
++    Pop-Location
++}
+diff --git a/src-tauri/src/main.rs b/src-tauri/src/main.rs
+index ad61f75..81c554d 100644
+--- a/src-tauri/src/main.rs
++++ b/src-tauri/src/main.rs
+@@ -1901,6 +1901,12 @@ async fn help_menu(app: AppHandle, webview: Webview) -> Result<(), String> {
+                 menu.append(&PredefinedMenuItem::separator(&a)?)?;
+                 menu.append(&MenuItem::with_id(&a, "help:uninstall", "Uninstall Respawn…", true, None::<&str>)?)?;
+             }
++            // Debug builds only (debug.ps1): inspect the browser bar or the page in the current tab.
++            if cfg!(debug_assertions) {
++                menu.append(&PredefinedMenuItem::separator(&a)?)?;
++                menu.append(&MenuItem::with_id(&a, "help:devtools-tab", "Debug: developer tools for this tab", true, None::<&str>)?)?;
++                menu.append(&MenuItem::with_id(&a, "help:devtools-ui", "Debug: developer tools for the browser bar", true, None::<&str>)?)?;
++            }
+             Ok(menu)
+         };
+         if let (Ok(menu), Some(win)) = (build(), a.get_window("main")) {
+@@ -1921,6 +1927,18 @@ fn handle_help_menu(app: &AppHandle, menu_id: &str) {
+                 }
+             }
+         }
++        // Debug builds only: open WebView2's developer tools.
++        #[cfg(debug_assertions)]
++        "devtools-tab" | "devtools-ui" => {
++            let label = if item == "devtools-ui" {
++                Some("ui".to_string())
++            } else {
++                app.state::<Mutex<Browser>>().lock().unwrap().active.map(|id| format!("tab-{id}"))
++            };
++            if let Some(wv) = label.and_then(|l| app.get_webview(&l)) {
++                wv.open_devtools();
++            }
++        }
+         // The rest happen in the browser bar (tour, what's new, update window).
+         other => {
+             let _ = app.emit("help", other.to_string());
+diff --git a/ui/changelog.md b/ui/changelog.md
+index bfd3bcf..252e5fe 100644
+--- a/ui/changelog.md
++++ b/ui/changelog.md
+@@ -4,6 +4,10 @@ Write notes for the next build under "Unreleased" (one "- " line per change).
+ release.ps1 turns them into the new version's notes when you build.
+ 
+ ## Unreleased
++- Clan picker: "Go to this clan" at the top of each clan's list takes you to the account you were last on there, and opens it if it's closed. Respawn remembers each clan's last account.
++- Clan picker: two modes. With "Pick accounts from a submenu" ticked, each clan opens a list of its accounts; untick it to just click a clan and go straight to it.
++- Clan picker: each account in a clan's list says whether it's open or closed (open ones first).
++- For developers: debug.ps1 runs a debug build with a console window and developer tools (Help → Debug).
+ 
+ ## 0.1.13 - 2026-12-24
+ - Added some account management
+-- 
+2.43.0
+

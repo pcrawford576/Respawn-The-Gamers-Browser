@@ -5,6 +5,9 @@ release.ps1 turns them into the new version's notes when you build.
 
 ## Unreleased
 
+## 0.1.14 - 2026-12-24
+- Added new clan selection layout
+
 ## 0.1.13 - 2026-12-24
 - Added some account management
 
