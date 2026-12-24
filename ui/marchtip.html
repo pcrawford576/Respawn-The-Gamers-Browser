@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Battle Center</title>
+<!-- The label above the mouse while you enter a march (src-tauri/src/marchtip.rs). A see-through window: only the
+     pill in the middle of its bottom edge shows. -->
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+  body { display: flex; align-items: flex-end; justify-content: center; font: 600 14px "Segoe UI", system-ui, sans-serif; }
+  #tip { display: flex; gap: 8px; max-width: 100%; box-sizing: border-box; padding: 5px 11px; border-radius: 8px;
+    background: #0e1016; border: 1px solid #3df5a7; color: #e7e9f3; white-space: nowrap; }
+  #tip[hidden] { display: none; }
+  #name { overflow: hidden; text-overflow: ellipsis; }
+  #count { color: #3df5a7; flex: none; }
+</style>
+<div id="tip" hidden><span id="name"></span><span id="count"></span></div>
+<script>
+  window.__tip = (name, count) => {
+    document.getElementById('name').textContent = name;
+    document.getElementById('count').textContent = count;
+    document.getElementById('tip').hidden = !name;
+  };
+</script>

@@ -299,9 +299,12 @@ const KEY_ACTIONS = [
   ['reload', 'Reload page'],
   ['address', 'Go to the address bar'],
   ['autoclick', 'Auto clicker on / off', 'works in any program'],
+  ['march_next', 'Battle Center: copy the next count', 'while its panel is open'],
 ];
+// The march helper's row only shows for the accounts that have it.
+const keyShown = (action) => action !== 'march_next' || !!ccAcct?.march;
 // These are registered system-wide (Rust), so the browser bar ignores them.
-const GLOBAL_KEYS = ['game_mode', 'autoclick'];
+const GLOBAL_KEYS = ['game_mode', 'autoclick', 'march_next'];
 const keybinds = () => state?.settings?.keybinds || {};
 
 // Same key names as the in-page script (Rust side): "Ctrl+Shift+G", "Q", "F12"…
@@ -375,6 +378,7 @@ function renderKeybinds() {
   const box = $('#keybinds');
   box.innerHTML = '';
   for (const [action, label, note] of KEY_ACTIONS) {
+    if (!keyShown(action)) continue;
     const row = document.createElement('div');
     row.className = 'kb-row';
     const cur = kbDraft[action] || '';
@@ -405,7 +409,7 @@ document.addEventListener('keydown', (e) => {
   if (clash) {
     kbDraft[clash] = '';
     const name = KEY_ACTIONS.find(([a]) => a === clash)[1];
-    $('#kb-msg').textContent = `${combo} was used for "${name}" — that one is now not set.`;
+    if (keyShown(clash)) $('#kb-msg').textContent = `${combo} was used for "${name}" — that one is now not set.`;
   }
   kbDraft[action] = combo;
   kbListening = null;
@@ -413,7 +417,7 @@ document.addEventListener('keydown', (e) => {
 }, true);
 $('#kb-reset').addEventListener('click', () => {
   kbDraft = { prev_tab: 'Q', next_tab: 'W', fullscreen: 'F12', game_mode: 'Ctrl+Shift+G', capture: 'Ctrl+Shift+X',
-    new_tab: 'Ctrl+T', close_tab: 'Ctrl+W', reload: 'Ctrl+R', address: 'Ctrl+L', autoclick: 'F11' };
+    new_tab: 'Ctrl+T', close_tab: 'Ctrl+W', reload: 'Ctrl+R', address: 'Ctrl+L', autoclick: 'F11', march_next: 'F9' };
   kbListening = null;
   $('#kb-msg').textContent = 'Defaults restored — click Save to keep them.';
   renderKeybinds();
@@ -831,6 +835,8 @@ function renderCc(a) {
   if (typeof acctRefreshLinks === 'function') acctRefreshLinks();
   if (mgr) renderMgr();
   const name = a.signedIn ? (a.gameName || a.username) : '';
+  $('#rec-btn').hidden = !a.recorder;
+  $('#march-btn').hidden = !a.march;
   const btn = $('#cc-btn');
   const av = $('#cc-avatar');
   btn.classList.toggle('signed-in', !!a.signedIn);
@@ -866,6 +872,16 @@ function checkCc() {
 
 listen('cc-account', (e) => renderCc(e.payload));
 $('#cc-btn').addEventListener('click', () => invoke('cc_menu'));
+// The Recording window (one account only): the button opens it and closes it.
+$('#rec-btn').addEventListener('click', () => invoke('toggle_recorder'));
+listen('recorder', (e) => {
+  const b = $('#rec-btn');
+  b.classList.toggle('active', e.payload.open);
+  b.classList.toggle('recording', e.payload.recording);
+  b.title = e.payload.recording ? 'Recording is on. Click to end it and close the Recording window'
+    : e.payload.open ? 'Close the Recording window'
+      : 'Open the Recording window: record the game\'s network and your clicks';
+});
 checkCc();
 // Catch a sign-out made on the website (or a new picture) when Respawn comes back to the front, at most every 5 minutes.
 window.addEventListener('focus', () => { if (Date.now() - ccLastCheck > 5 * 60 * 1000) checkCc(); });

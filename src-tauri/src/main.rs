@@ -8,8 +8,11 @@ mod clancorner;
 mod discord;
 mod history;
 mod keys;
+mod march;
+mod marchtip;
 mod perf;
 mod portable;
+mod recorder;
 mod session;
 mod settings;
 mod updater;
@@ -140,7 +143,11 @@ struct Snapshot {
 
 /// Width the given sidebar panel should be: the one you dragged it to, or its default.
 fn panel_width(b: &Browser, panel: &str) -> f64 {
-    let default = if panel.starts_with("cc-") { clancorner::PANEL_WIDTH } else { PANEL };
+    let default = match panel {
+        march::PANEL => march::PANEL_WIDTH,
+        p if p.starts_with("cc-") => clancorner::PANEL_WIDTH,
+        _ => PANEL,
+    };
     b.settings.panel_widths.get(panel).copied().unwrap_or(default).max(PANEL_MIN)
 }
 
@@ -201,6 +208,8 @@ pub fn emit_state(app: &AppHandle) {
     // The Clan Corner sidebar follows the account tab you're on.
     clancorner::troops_follow(app);
     clancorner::follow_active(app);
+    // Its "copy next" key works while the march helper is open.
+    march::follow_panel(app);
 }
 
 fn update_tab(app: &AppHandle, id: u32, f: impl FnOnce(&mut Tab)) {
@@ -268,6 +277,33 @@ fn relayout(app: &AppHandle) {
             }
         }
     }
+}
+
+/// Where a tab's page is on the screen, in physical pixels (left, top, width, height); None while that tab isn't
+/// showing. The same sums as `relayout`.
+pub fn page_area(app: &AppHandle, tab: u32) -> Option<(i32, i32, i32, i32)> {
+    let (panel, full) = {
+        let st = app.state::<Mutex<Browser>>();
+        let b = st.lock().unwrap();
+        if b.active != Some(tab) || b.overlay {
+            return None;
+        }
+        (b.sidebar.as_deref().map(|p| panel_width(&b, p)), b.fullscreen)
+    };
+    let win = app.get_window("main")?;
+    if win.is_minimized().unwrap_or(false) {
+        return None;
+    }
+    let (pos, size, scale) = (win.inner_position().ok()?, win.inner_size().ok()?, win.scale_factor().ok()?);
+    let (left, top, bottom) = if full {
+        (0.0, 0.0, 0.0)
+    } else {
+        let width = size.to_logical::<f64>(scale).width;
+        (RAIL + panel.map(|p| fit_panel(p, width, RAIL) + GRIP).unwrap_or(0.0), TOP, STATUS)
+    };
+    let px = |v: f64| (v * scale).round() as i32;
+    let (w, h) = (size.width as i32 - px(left), size.height as i32 - px(top) - px(bottom));
+    (w > 0 && h > 0).then_some((pos.x + px(left), pos.y + px(top), w, h))
 }
 
 // ---------- webview creation ----------
@@ -659,8 +695,11 @@ fn ensure_panel(app: &AppHandle, panel: &str) {
         // Clan Corner: the website switches to its compact sidebar layout (rs-panel.css).
         builder = builder.initialization_script(clancorner::PANEL_JS);
     }
-    if panel == "cc-troops" {
-        // After every page load, tell the troop calculator which game account tab you're on.
+    if panel == march::PANEL {
+        builder = builder.initialization_script(march::JS);
+    }
+    if panel == "cc-troops" || panel == march::PANEL {
+        // After every page load, tell the troop calculator (and the march helper) which game account tab you're on.
         let a3 = app.clone();
         builder = builder.on_page_load(move |_wv, payload| {
             if matches!(payload.event(), PageLoadEvent::Finished) {
@@ -680,6 +719,9 @@ fn ensure_panel(app: &AppHandle, panel: &str) {
             popup_policy(url)
         })
         .on_navigation(move |u| {
+            if panel_id == march::PANEL && march::catch_copy(&a, u) {
+                return false;
+            }
             if let Some(Bridge::Open(target)) = bridge_request(u) {
                 let a = a.clone();
                 tauri::async_runtime::spawn(async move {
@@ -992,6 +1034,10 @@ async fn toggle_sidebar(app: AppHandle, webview: Webview, panel: String) -> Resu
         clancorner::sign_in_then_open(&app, &panel);
         return Ok(());
     }
+    // The march helper is only for the two site admins.
+    if panel == march::PANEL && !clancorner::has_march() {
+        return Err("not allowed".into());
+    }
     let open = {
         let st = app.state::<Mutex<Browser>>();
         let mut b = st.lock().unwrap();
@@ -1006,6 +1052,18 @@ async fn toggle_sidebar(app: AppHandle, webview: Webview, panel: String) -> Resu
     Ok(())
 }
 
+/// A clan's open account tabs, in tab order: (tab, the account's name, it's the tab you're on).
+fn open_accounts(tabs: &[Tab], active: Option<u32>, s: &Settings, group: i64) -> Vec<(u32, String, bool)> {
+    tabs.iter()
+        .filter(|t| group != 0 && settings::tab_group(s, t.account) == group)
+        .map(|t| {
+            let saved = s.saved_accounts.iter().find(|a| a.slot == t.account).map(|a| a.name.clone());
+            let name = saved.filter(|n| !n.trim().is_empty()).or_else(|| t.name.clone()).unwrap_or_else(|| t.title.clone());
+            (t.id, name, active == Some(t.id))
+        })
+        .collect()
+}
+
 /// The clan picker at the left of the tab strip: pick a clan to see its account tabs.
 #[tauri::command]
 async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String> {
@@ -1015,7 +1073,8 @@ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String> 
         let b = st.lock().unwrap();
         let current = b.active.and_then(|a| b.tabs.iter().find(|t| t.id == a)).map(|t| settings::tab_group(&b.settings, t.account));
         let saved = settings::account_groups(&b.settings);
-        let groups: Vec<(i64, String, usize, Vec<settings::SavedAccount>)> = settings::group_order(&b.settings)
+        type Group = (i64, String, usize, Vec<(u32, String, bool)>, Vec<settings::SavedAccount>);
+        let groups: Vec<Group> = settings::group_order(&b.settings)
             .into_iter()
             .map(|id| {
                 let open = b.tabs.iter().filter(|t| settings::tab_group(&b.settings, t.account) == id).count();
@@ -1024,9 +1083,9 @@ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String> 
                     .filter(|(g, _, _)| *g == id && id != 0)
                     .flat_map(|(_, _, list)| list.iter().filter(|a| !b.tabs.iter().any(|t| t.account == a.slot)).cloned())
                     .collect();
-                (id, settings::group_name(&b.settings, id), open, closed)
+                (id, settings::group_name(&b.settings, id), open, open_accounts(&b.tabs, b.active, &b.settings, id), closed)
             })
-            .filter(|(id, _, open, closed)| *open > 0 || !closed.is_empty() || *id == 0)
+            .filter(|(id, _, open, _, closed)| *open > 0 || !closed.is_empty() || *id == 0)
             .collect();
         (groups, current, b.settings.tabs_all)
     };
@@ -1034,15 +1093,18 @@ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String> 
     app.run_on_main_thread(move || {
         let build = || -> tauri::Result<Menu<tauri::Wry>> {
             let menu = Menu::new(&a)?;
-            for (id, name, open, closed) in &groups {
+            for (id, name, open, accounts, closed) in &groups {
                 let label = format!("{name}   ({open} open)");
-                if closed.is_empty() {
+                if accounts.is_empty() && closed.is_empty() {
                     menu.append(&CheckMenuItem::with_id(&a, format!("ctab:go:{id}"), label, *open > 0, current == Some(*id), None::<&str>)?)?;
                 } else {
-                    // Accounts saved in this clan but not open: open one from here.
+                    // The accounts open in this clan (pick one to go to it), then the saved ones that aren't open yet.
+                    let label = if current == Some(*id) { format!("✓ {label}") } else { label };
                     let sub = Submenu::new(&a, label, true)?;
-                    if *open > 0 {
-                        sub.append(&MenuItem::with_id(&a, format!("ctab:go:{id}"), "Show this clan's tabs", true, None::<&str>)?)?;
+                    for (tab, acc, here) in accounts {
+                        sub.append(&CheckMenuItem::with_id(&a, format!("ctab:tab:{tab}"), acc, true, *here, None::<&str>)?)?;
+                    }
+                    if !accounts.is_empty() && !closed.is_empty() {
                         sub.append(&PredefinedMenuItem::separator(&a)?)?;
                     }
                     for acc in closed {
@@ -1077,6 +1139,8 @@ fn handle_clan_tabs_menu(app: &AppHandle, menu_id: &str) {
             };
             settings::save(&app, &s);
             emit_state(&app);
+        } else if let Some(id) = rest.strip_prefix("tab:").and_then(|s| s.parse::<u32>().ok()) {
+            do_activate_tab(&app, id);
         } else if let Some(group) = rest.strip_prefix("go:").and_then(|s| s.parse::<i64>().ok()) {
             // The clan's most recently used tab.
             let id = {
@@ -1909,7 +1973,14 @@ fn main() {
             updater::check_update,
             updater::install_update,
             set_panel_width,
-            clan_tabs_menu
+            clan_tabs_menu,
+            recorder::toggle_recorder,
+            recorder::rec_status,
+            recorder::rec_start,
+            recorder::rec_stop,
+            recorder::rec_reload,
+            recorder::rec_open_folder,
+            recorder::rec_close
         ])
         .on_menu_event(|app, event| {
             handle_tab_menu(app, event.id().as_ref());

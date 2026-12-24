@@ -5,6 +5,9 @@ release.ps1 turns them into the new version's notes when you build.
 
 ## Unreleased
 
+## 0.1.10 - 2026-12-23
+- Clan picker (left of the tab strip): each clan now lists the accounts you have open in it, with a check mark on the one you're on. Pick an account to go straight to its tab. Saved accounts that aren't open yet are listed below them.
+
 ## 0.1.9 - 2026-12-21
 - Troop Stack Calculator sidebar: each saved game account remembers the profiles it uses. Switch to an account's tab and its last profile opens at the top of the list, with the others it has used next (most recent first), then the rest.
 - Rearranging the Troop Stack Calculator's cards works in the sidebar: press a card, move it, and let go where it goes (the page scrolls when you hold a card near the top or bottom).

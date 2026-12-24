@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Recording</title>
+  <style>
+    :root {
+      --bg: #0a0b10; --panel: #10121a; --panel-2: #161926; --line: #222638; --text: #e7e9f3; --muted: #969bb4;
+      --accent: #3df5a7; --danger: #ff5c7a;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; overflow: hidden; }
+    body {
+      background: var(--panel); color: var(--text); font: 13px/1.4 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+      user-select: none; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
+    }
+    button {
+      font: inherit; font-weight: 600; color: var(--text); background: var(--panel-2); border: 1px solid var(--line);
+      border-radius: 8px; padding: 7px 12px; cursor: pointer; white-space: nowrap;
+    }
+    button:hover:not(:disabled) { border-color: var(--accent); }
+    button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    button:disabled { opacity: .45; cursor: default; }
+    #go { flex: 1; background: var(--danger); border-color: var(--danger); color: #1a0509; }
+    #go.stop { background: var(--panel-2); color: var(--danger); }
+    .row { display: flex; gap: 8px; }
+    .row > button { flex: 1; }
+    #head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    #dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: none; }
+    .on #dot { background: var(--danger); animation: pulse 1.4s ease-in-out infinite; }
+    @keyframes pulse { 50% { opacity: .3; } }
+    @media (prefers-reduced-motion: reduce) { .on #dot { animation: none; } }
+    #state { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+    #time { font-variant-numeric: tabular-nums; color: var(--muted); }
+    #counts { color: var(--muted); font-variant-numeric: tabular-nums; }
+    label { display: flex; align-items: center; gap: 8px; }
+    input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+    #info { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; overflow: hidden; flex: 1; min-height: 0; }
+    #info.bad { color: var(--danger); }
+  </style>
+</head>
+<body>
+  <div id="head"><span id="dot"></span><span id="state">Ready</span><span id="time"></span></div>
+  <label><input type="checkbox" id="clicks" checked /> Screenshots before and after every click</label>
+  <div class="row">
+    <button id="go">● Record</button>
+    <button id="reload" title="Reloads the game. Do it while recording to get its connection from the very start.">Reload game</button>
+  </div>
+  <div class="row">
+    <button id="folder" title="Documents\Clan Corner Recordings\Respawn">Open folder</button>
+    <button id="close" title="Ends the recording and closes this window">Close</button>
+  </div>
+  <div id="counts" hidden></div>
+  <div id="info" role="status"></div>
+  <script src="recorder.js"></script>
+</body>
+</html>

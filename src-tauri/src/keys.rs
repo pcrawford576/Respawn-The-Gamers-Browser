@@ -3,7 +3,8 @@
 //! Shortcuts work everywhere in Respawn: in the browser bar (app.js), and inside
 //! web pages and games via a small injected script that signals Rust through the
 //! respawn.invalid bridge. Game Mode and the auto clicker are system-wide
-//! hotkeys so they also work while a desktop game has focus.
+//! hotkeys so they also work while a desktop game has focus. The march helper's
+//! key is one too, but only while its panel is open (march.rs).
 
 use crate::{add_tab, autoclick, cycle_tab, do_close_tab, emit_state, perf, relayout, Browser};
 use std::collections::BTreeMap;
@@ -23,10 +24,11 @@ pub const ACTIONS: &[(&str, &str)] = &[
     ("reload", "Ctrl+R"),
     ("address", "Ctrl+L"),
     ("autoclick", "F11"),
+    ("march_next", "F9"),
 ];
 
 /// Handled system-wide (work in any program), so pages and the bar skip them.
-pub const GLOBAL_ACTIONS: &[&str] = &["game_mode", "autoclick"];
+pub const GLOBAL_ACTIONS: &[&str] = &["game_mode", "autoclick", "march_next"];
 
 pub fn is_global_action(a: &str) -> bool {
     GLOBAL_ACTIONS.contains(&a)
@@ -39,7 +41,11 @@ pub fn defaults() -> BTreeMap<String, String> {
 /// Fills in any action missing from saved settings (e.g. added in an update).
 pub fn complete(map: &mut BTreeMap<String, String>) {
     for (a, k) in ACTIONS {
-        map.entry(a.to_string()).or_insert_with(|| k.to_string());
+        if !map.contains_key(*a) {
+            // A new shortcut doesn't take a key you already use for something else.
+            let taken = map.values().any(|v| v == k);
+            map.insert(a.to_string(), if taken { String::new() } else { k.to_string() });
+        }
     }
     map.retain(|a, _| ACTIONS.iter().any(|(x, _)| x == a));
 }
@@ -109,6 +115,7 @@ pub fn apply(app: &AppHandle) {
         }
     }
     register_globals(app, &binds);
+    crate::march::follow_panel(app);
 }
 
 /// Registered system-wide hotkeys and the action each one runs.
@@ -121,7 +128,7 @@ pub fn register_globals(app: &AppHandle, binds: &BTreeMap<String, String>) {
     for (old, _) in cur.drain(..) {
         let _ = gs.unregister(old);
     }
-    for action in GLOBAL_ACTIONS {
+    for action in GLOBAL_ACTIONS.iter().filter(|a| **a != "march_next") {
         let combo = binds.get(*action).map(String::as_str).unwrap_or("");
         if combo.is_empty() {
             continue;
@@ -142,6 +149,9 @@ pub fn register_globals(app: &AppHandle, binds: &BTreeMap<String, String>) {
 
 /// The action for a pressed system-wide hotkey, if it is one of ours.
 pub fn global_action(sc: &Shortcut) -> Option<String> {
+    if crate::march::is_key(sc) {
+        return Some("march_next".into());
+    }
     GLOBAL.lock().unwrap().iter().find(|(s, _)| s == sc).map(|(_, a)| a.clone())
 }
 
@@ -156,6 +166,7 @@ pub fn run_action(app: &AppHandle, action: &str) {
             perf::set_game_mode(app, on);
         }
         "autoclick" => autoclick::toggle(app),
+        "march_next" => crate::march::next(app),
         "capture" => {
             let _ = app.emit("capture-request", ());
         }

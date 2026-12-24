@@ -1,6 +1,6 @@
 [package]
 name = "respawn"
-version = "0.1.9"
+version = "0.1.10"
 description = "Respawn - The Gamers Browser"
 edition = "2021"
 
@@ -21,9 +21,13 @@ getrandom = "0.2"
 base64 = "0.22"
 # Help > Check for updates: checks the downloaded installer against GitHub's fingerprint.
 sha2 = "0.10"
+# Recording window (recorder.rs): screenshots, hiding passwords in the network file, local time in the names.
+jpeg-encoder = "0.7"
+regex = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Threading", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
 # Same versions Tauri uses internally, for direct WebView2 settings (wv2.rs).
 webview2-com = "0.39"
 windows-core = "0.62"

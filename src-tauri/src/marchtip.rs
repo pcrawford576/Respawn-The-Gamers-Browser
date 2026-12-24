@@ -1,0 +1,196 @@
+//! March helper: the troop you're entering now, shown above the mouse while it's over the game.
+//!
+//! A small see-through window of Respawn's own (ui/marchtip.html) that follows the mouse. Clicks go through it and it
+//! never takes the keyboard. It isn't part of the game's page, and nothing is sent to the game.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use tauri::webview::PageLoadEvent;
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+
+const WINDOW: &str = "marchtip";
+const WIDTH: f64 = 380.0;
+const HEIGHT: f64 = 34.0;
+/// Where it waits, out of sight. It's moved rather than hidden: showing a window again could take the keyboard.
+const AWAY: i32 = -32000;
+
+/// The troop and its count; None = no label.
+static TEXT: Mutex<Option<(String, String)>> = Mutex::new(None);
+static FOLLOWING: AtomicBool = AtomicBool::new(false);
+
+/// Shows this troop above the mouse, until the next one or `hide`.
+pub fn show(app: &AppHandle, name: String, count: String) {
+    *TEXT.lock().unwrap() = Some((name, count));
+    if app.get_webview_window(WINDOW).is_some() {
+        write(app);
+    } else if !open(app) {
+        return;
+    }
+    if !FOLLOWING.swap(true, Ordering::SeqCst) {
+        let app = app.clone();
+        std::thread::spawn(move || follow(&app));
+    }
+}
+
+pub fn hide() {
+    *TEXT.lock().unwrap() = None;
+}
+
+fn write(app: &AppHandle) {
+    let Some((name, count)) = TEXT.lock().unwrap().clone() else { return };
+    if let Some(w) = app.get_webview_window(WINDOW) {
+        // As JSON, so a name can only ever be text.
+        let _ = w.eval(format!("window.__tip && window.__tip({}, {})", serde_json::json!(name), serde_json::json!(count)));
+    }
+}
+
+fn open(app: &AppHandle) -> bool {
+    let Some(main) = app.get_window("main") else { return false };
+    let a = app.clone();
+    let mut b = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("marchtip.html".into()))
+        .title("Battle Center")
+        .inner_size(WIDTH, HEIGHT)
+        .position(AWAY as f64, AWAY as f64)
+        .decorations(false)
+        .shadow(false)
+        .transparent(true)
+        .resizable(false)
+        .skip_taskbar(true)
+        .focused(false)
+        .focusable(false)
+        .on_page_load(move |_w, p| {
+            if matches!(p.event(), PageLoadEvent::Finished) {
+                write(&a);
+            }
+        })
+        // Same profile as the 'ui' webview, so WebView2 needs the same launch arguments.
+        .additional_browser_args(crate::launch_args());
+    if let Some(dir) = crate::portable::data_root() {
+        b = b.data_directory(dir);
+    }
+    // Stays above Respawn (not above other programs), and minimizes and closes with it.
+    #[cfg(windows)]
+    if let Ok(hwnd) = main.hwnd() {
+        b = b.owner_raw(hwnd);
+    }
+    #[cfg(not(windows))]
+    let _ = &main;
+    match b.build() {
+        Ok(w) => w.set_ignore_cursor_events(true).is_ok(),
+        Err(e) => {
+            eprintln!("failed to create the march label: {e}");
+            false
+        }
+    }
+}
+
+/// Keeps the label above the mouse while there's something to show.
+fn follow(app: &AppHandle) {
+    use std::time::{Duration, Instant};
+    let handles = || {
+        let tip = app.get_webview_window(WINDOW)?;
+        let main = app.get_window("main")?;
+        os::handles(&tip, &main)
+    };
+    if let Some((tip, main)) = handles() {
+        let mut area = None;
+        let mut looked: Option<Instant> = None;
+        let mut last = (AWAY, AWAY);
+        while TEXT.lock().unwrap().is_some() {
+            // Where the game is: asked now and then, the mouse is asked for every time.
+            if looked.is_none_or(|t| t.elapsed() > Duration::from_millis(250)) {
+                looked = Some(Instant::now());
+                if app.get_webview_window(WINDOW).is_none() {
+                    break;
+                }
+                let tab = app.state::<Mutex<crate::Browser>>().lock().unwrap().active;
+                area = tab.and_then(|t| crate::page_area(app, t));
+            }
+            let to = os::mouse(main).zip(area).and_then(|(m, a)| place(m, os::size(tip), a)).unwrap_or((AWAY, AWAY));
+            if to != last {
+                os::put(tip, to);
+                last = to;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        os::put(tip, (AWAY, AWAY));
+    }
+    FOLLOWING.store(false, Ordering::SeqCst);
+    // A troop was copied just as this ended.
+    if TEXT.lock().unwrap().is_some()
+        && app.get_webview_window(WINDOW).is_some()
+        && !FOLLOWING.swap(true, Ordering::SeqCst)
+    {
+        let app = app.clone();
+        std::thread::spawn(move || follow(&app));
+    }
+}
+
+/// The label's top left corner: centered above the mouse, or below it at the top of the game. None when the mouse
+/// isn't over the game (left, top, width, height).
+fn place((mx, my): (i32, i32), (w, h): (i32, i32), (l, t, aw, ah): (i32, i32, i32, i32)) -> Option<(i32, i32)> {
+    if mx < l || my < t || mx >= l + aw || my >= t + ah {
+        return None;
+    }
+    let x = (mx - w / 2).min(l + aw - w).max(l);
+    let above = my - h - h / 2;
+    Some((x, if above >= t { above } else { my + h }))
+}
+
+#[cfg(windows)]
+mod os {
+    use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, GetForegroundWindow, GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+
+    pub fn handles(tip: &tauri::WebviewWindow, main: &tauri::Window) -> Option<(isize, isize)> {
+        Some((tip.hwnd().ok()?.0 as isize, main.hwnd().ok()?.0 as isize))
+    }
+
+    /// The mouse, while Respawn is the program you're using.
+    pub fn mouse(main: isize) -> Option<(i32, i32)> {
+        let mut p = POINT { x: 0, y: 0 };
+        unsafe { (GetForegroundWindow() as isize == main && GetCursorPos(&mut p) != 0).then_some((p.x, p.y)) }
+    }
+
+    pub fn size(tip: isize) -> (i32, i32) {
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        unsafe { GetWindowRect(tip as HWND, &mut r) };
+        (r.right - r.left, r.bottom - r.top)
+    }
+
+    pub fn put(tip: isize, (x, y): (i32, i32)) {
+        let flags = SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER;
+        unsafe { SetWindowPos(tip as HWND, std::ptr::null_mut(), x, y, 0, 0, flags) };
+    }
+}
+
+#[cfg(not(windows))]
+mod os {
+    pub fn handles(_tip: &tauri::WebviewWindow, _main: &tauri::Window) -> Option<(isize, isize)> {
+        None
+    }
+    pub fn mouse(_main: isize) -> Option<(i32, i32)> {
+        None
+    }
+    pub fn size(_tip: isize) -> (i32, i32) {
+        (0, 0)
+    }
+    pub fn put(_tip: isize, _to: (i32, i32)) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::place;
+
+    #[test]
+    fn stays_over_the_game_and_off_the_mouse() {
+        let game = (400, 100, 1000, 800);
+        assert_eq!(place((900, 500), (300, 34), game), Some((750, 449)));
+        assert_eq!(place((410, 500), (300, 34), game), Some((400, 449))); // left edge
+        assert_eq!(place((1390, 500), (300, 34), game), Some((1100, 449))); // right edge
+        assert_eq!(place((900, 110), (300, 34), game), Some((750, 144))); // no room above
+        assert_eq!(place((200, 500), (300, 34), game), None); // over the panel
+    }
+}

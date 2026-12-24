@@ -93,6 +93,16 @@
         <svg viewBox="0 0 24 24"><path d="M6.9 3 3 3v3.9l8.2 8.2-1.6 1.6 1.4 1.4 1.6-1.6 2.4 2.4-1.2 1.2 1.4 1.4 4.6-4.6-1.4-1.4-1.2 1.2-2.4-2.4 1.6-1.6-1.4-1.4-1.6 1.6zM21 3h-3.9l-5.4 5.4 3.9 3.9L21 6.9zM5.5 16.6 3 19.1 4.9 21l2.5-2.5z"/></svg>
         <span>Troops</span>
       </button>
+      <!-- Only for the two site admins (march.rs) -->
+      <button id="march-btn" class="rail-btn" data-panel="cc-march" hidden title="Battle Center: your march and training numbers in the game's order, to copy one at a time">
+        <svg viewBox="0 0 24 24"><path d="M5 1l1.800 2.800V14.500H9v2H6v3.300h1V22.500H3v-2.700h1V16.500H1v-2h2.200V3.800zM16.500 4.500 23 6.800v5c0 4.800-2.700 8.200-6.500 9.700-3.800-1.500-6.500-4.900-6.500-9.700v-5zm0 2.200L12 8.300v3.500c0 3.500 1.700 5.900 4.500 7.300z"/></svg>
+        <span>Battle Center</span>
+      </button>
+      <!-- Only for the account that has the recorder (recorder.rs): opens and closes the Recording window -->
+      <button id="rec-btn" class="rail-act" hidden title="Open the Recording window: record the game's network and your clicks">
+        <svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18zm0 2a7 7 0 1 0 0 14 7 7 0 0 0 0-14zm0 3.5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7z"/></svg>
+        <span>Record</span>
+      </button>
     </div>
     <div class="rail-sep"></div>
     <button class="rail-btn" data-panel="discord" title="Chat (Discord)">

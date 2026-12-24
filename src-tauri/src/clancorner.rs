@@ -89,6 +89,10 @@ pub struct CcAccount {
     /// The clan the sidebar shows (0 = none yet).
     pub clan: i64,
     pub site: String,
+    /// This account has the Record button (recorder.rs).
+    pub recorder: bool,
+    /// This account has the march helper (march.rs).
+    pub march: bool,
 }
 
 impl CcAccount {
@@ -105,6 +109,7 @@ struct MeUser {
     game_name: Option<String>,
     email: Option<String>,
     avatar: Option<String>,
+    site_admin: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -150,6 +155,11 @@ pub fn panel_url(app: &AppHandle, panel: &str) -> Option<String> {
     let base = site(app);
     let clan = ACCOUNT.lock().unwrap().as_ref().map(|a| a.clan).unwrap_or(0);
     let tab = match panel {
+        // The march helper makes its own page there (march.js), with the calculator's own maths.
+        crate::march::PANEL => {
+            let acct = TROOPS_ACCT.lock().unwrap().map(|s| format!("?rsacct={s}")).unwrap_or_default();
+            return Some(format!("{base}/troops-engine.js{acct}"));
+        }
         // The troop calculator opens the profile the game account tab you're on used last.
         "cc-troops" => {
             let acct = TROOPS_ACCT.lock().unwrap().map(|s| format!("?rsacct={s}")).unwrap_or_default();
@@ -177,15 +187,30 @@ pub fn sign_in_then_open(app: &AppHandle, panel: &str) {
     start_sign_in(app);
 }
 
+/// Panels that show the clan you picked: not the troop calculator and the march helper.
+fn shows_clan(panel: &str) -> bool {
+    panel.starts_with("cc-") && panel != "cc-troops" && panel != crate::march::PANEL
+}
+
 /// Sends the open Clan Corner panels back to their start pages (another clan picked, or just signed in).
 fn reload_panels(app: &AppHandle) {
     for (label, wv) in app.webviews() {
-        if let Some(panel) = label.strip_prefix("side-").filter(|p| p.starts_with("cc-") && *p != "cc-troops") {
+        if let Some(panel) = label.strip_prefix("side-").filter(|p| shows_clan(p)) {
             if let Some(url) = panel_url(app, panel).and_then(|u| Url::parse(&u).ok()) {
                 let _ = wv.navigate(url);
             }
         }
     }
+}
+
+/// The signed-in account has the network recorder.
+pub fn has_recorder() -> bool {
+    ACCOUNT.lock().unwrap().as_ref().is_some_and(|a| a.signed_in && a.recorder)
+}
+
+/// The signed-in account has the march helper.
+pub fn has_march() -> bool {
+    ACCOUNT.lock().unwrap().as_ref().is_some_and(|a| a.signed_in && a.march)
 }
 
 fn token_file(app: &AppHandle) -> Option<PathBuf> {
@@ -284,6 +309,15 @@ pub async fn refresh(app: &AppHandle) -> CcAccount {
         sync_saved_names(app, &acct);
     }
     *ACCOUNT.lock().unwrap() = Some(acct.clone());
+    if !has_recorder() {
+        crate::recorder::shut(app);
+    }
+    if !has_march() {
+        crate::close_sidebar_if(app, |p| p == crate::march::PANEL);
+        if let Some(wv) = app.get_webview("side-cc-march") {
+            let _ = wv.close();
+        }
+    }
     // Linked accounts just arrived: an unpaired tab may now match one by name.
     let unresolved = matches!(&*FOLLOW.lock().unwrap(), Some((_, None)) | None);
     if unresolved {
@@ -353,6 +387,8 @@ async fn read_account(app: &AppHandle) -> CcAccount {
     CcAccount {
         signed_in: true,
         offline: false,
+        recorder: crate::recorder::is_owner(me.user.email.as_deref()),
+        march: crate::march::allowed(me.user.site_admin, &me.user.username, me.user.email.as_deref()),
         username: me.user.username,
         game_name: me.user.game_name,
         email: me.user.email,
@@ -530,6 +566,9 @@ fn show_menu(app: &AppHandle) {
                 menu.append(&MenuItem::with_id(&a, "cc:clanname", format!("Clan: {}", c.name), false, None::<&str>)?)?;
             }
             menu.append(&MenuItem::with_id(&a, "cc:open", "Open Clan Corner in a tab", true, None::<&str>)?)?;
+            if acct.recorder {
+                menu.append(&MenuItem::with_id(&a, "cc:record", "Recording window", true, None::<&str>)?)?;
+            }
             menu.append(&PredefinedMenuItem::separator(&a)?)?;
             menu.append(&MenuItem::with_id(&a, "cc:signout", "Sign out of Clan Corner", true, None::<&str>)?)?;
             Ok(menu)
@@ -553,6 +592,7 @@ pub fn handle_menu(app: &AppHandle, menu_id: &str) {
                 let url = if clan > 0 { format!("{base}/?clan={clan}") } else { format!("{base}/") };
                 open_tab(&app, &url, true);
             }
+            "record" => crate::recorder::toggle(&app),
             "signout" => sign_out(&app).await,
             other => {
                 if let Some(id) = other.strip_prefix("pick:").and_then(|s| s.parse::<i64>().ok()) {
@@ -656,11 +696,13 @@ pub fn troops_follow(app: &AppHandle) {
     send_troops_account(app);
 }
 
-/// Tells the troop calculator panel (if open) which game account it's for.
+/// Tells the troop calculator and march helper panels (if open) which game account it's for.
 pub fn send_troops_account(app: &AppHandle) {
     let Some(slot) = *TROOPS_ACCT.lock().unwrap() else { return };
-    if let Some(wv) = app.get_webview("side-cc-troops") {
-        let _ = wv.eval(format!("window.__respawnTroopsAccount&&window.__respawnTroopsAccount('{slot}')"));
+    for label in ["side-cc-troops", "side-cc-march"] {
+        if let Some(wv) = app.get_webview(label) {
+            let _ = wv.eval(format!("window.__respawnTroopsAccount&&window.__respawnTroopsAccount('{slot}')"));
+        }
     }
 }
 
@@ -719,7 +761,7 @@ pub fn follow_active(app: &AppHandle) {
     // Open panels switch in place when they can (same clan: just the city), else load the clan's page.
     let city_js = serde_json::to_string(&city).unwrap_or_else(|_| "null".into());
     for (label, wv) in app.webviews() {
-        let Some(panel) = label.strip_prefix("side-").filter(|p| p.starts_with("cc-") && *p != "cc-troops") else { continue };
+        let Some(panel) = label.strip_prefix("side-").filter(|p| shows_clan(p)) else { continue };
         let Some(url) = panel_url(app, panel) else { continue };
         let url_js = serde_json::to_string(&url).unwrap_or_default();
         let _ = wv.eval(format!(
