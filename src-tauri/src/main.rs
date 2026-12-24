@@ -1135,13 +1135,13 @@ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String> 
                     sub.append(&MenuItem::with_id(&a, format!("ctab:go:{id}"), go, true, None::<&str>)?)?;
                     sub.append(&PredefinedMenuItem::separator(&a)?)?;
                     for (tab, acc, here) in accounts {
-                        sub.append(&CheckMenuItem::with_id(&a, format!("ctab:tab:{tab}"), acc, true, *here, None::<&str>)?)?;
+                        sub.append(&CheckMenuItem::with_id(&a, format!("ctab:tab:{tab}"), format!("{acc}   (open)"), true, *here, None::<&str>)?)?;
                     }
                     if !accounts.is_empty() && !closed.is_empty() {
                         sub.append(&PredefinedMenuItem::separator(&a)?)?;
                     }
                     for acc in closed {
-                        sub.append(&MenuItem::with_id(&a, format!("acct:open:{}", acc.slot), format!("Open {}", acc.name), true, None::<&str>)?)?;
+                        sub.append(&MenuItem::with_id(&a, format!("acct:open:{}", acc.slot), format!("{}   (closed)", acc.name), true, None::<&str>)?)?;
                     }
                     menu.append(&sub)?;
                 }
