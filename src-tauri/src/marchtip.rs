@@ -2,6 +2,9 @@
 //!
 //! A small see-through window of Respawn's own (ui/marchtip.html) that follows the mouse. Clicks go through it and it
 //! never takes the keyboard. It isn't part of the game's page, and nothing is sent to the game.
+//!
+//! While it shows, it also notices when you press Ctrl+V over the game, so the panel can copy the next count by itself
+//! (a tick box there). It only looks at those two keys; your own key press is what pastes.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -17,6 +20,8 @@ const AWAY: i32 = -32000;
 /// The troop and its count; None = no label.
 static TEXT: Mutex<Option<(String, String)>> = Mutex::new(None);
 static FOLLOWING: AtomicBool = AtomicBool::new(false);
+/// One window at a time.
+static OPENING: Mutex<()> = Mutex::new(());
 
 /// Shows this troop above the mouse, until the next one or `hide`.
 pub fn show(app: &AppHandle, name: String, count: String) {
@@ -32,6 +37,16 @@ pub fn show(app: &AppHandle, name: String, count: String) {
     }
 }
 
+/// Makes the window (out of sight) when the panel opens, so the first label is there at once and the first paste is
+/// noticed.
+pub fn prepare(app: &AppHandle) {
+    if app.get_webview_window(WINDOW).is_some() {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || open(&app));
+}
+
 pub fn hide() {
     *TEXT.lock().unwrap() = None;
 }
@@ -45,6 +60,11 @@ fn write(app: &AppHandle) {
 }
 
 fn open(app: &AppHandle) -> bool {
+    let _one = OPENING.lock().unwrap();
+    if app.get_webview_window(WINDOW).is_some() {
+        write(app);
+        return true;
+    }
     let Some(main) = app.get_window("main") else { return false };
     let a = app.clone();
     let mut b = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("marchtip.html".into()))
@@ -96,6 +116,7 @@ fn follow(app: &AppHandle) {
         let mut area = None;
         let mut looked: Option<Instant> = None;
         let mut last = (AWAY, AWAY);
+        let mut held = os::paste_keys(); // clears what was pressed before
         while TEXT.lock().unwrap().is_some() {
             // Where the game is: asked now and then, the mouse is asked for every time.
             if looked.is_none_or(|t| t.elapsed() > Duration::from_millis(250)) {
@@ -107,6 +128,11 @@ fn follow(app: &AppHandle) {
                 area = tab.and_then(|t| crate::page_area(app, t));
             }
             let to = os::mouse(main).zip(area).and_then(|(m, a)| place(m, os::size(tip), a)).unwrap_or((AWAY, AWAY));
+            let down = os::paste_keys();
+            if down && !held && to != (AWAY, AWAY) {
+                crate::march::pasted(app);
+            }
+            held = down;
             if to != last {
                 os::put(tip, to);
                 last = to;
@@ -140,6 +166,7 @@ fn place((mx, my): (i32, i32), (w, h): (i32, i32), (l, t, aw, ah): (i32, i32, i3
 #[cfg(windows)]
 mod os {
     use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, GetForegroundWindow, GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
     };
@@ -152,6 +179,13 @@ mod os {
     pub fn mouse(main: isize) -> Option<(i32, i32)> {
         let mut p = POINT { x: 0, y: 0 };
         unsafe { (GetForegroundWindow() as isize == main && GetCursorPos(&mut p) != 0).then_some((p.x, p.y)) }
+    }
+
+    /// Ctrl+V is down, or was pressed since the last time this was asked.
+    pub fn paste_keys() -> bool {
+        let pressed = |key: i32| unsafe { GetAsyncKeyState(key) as u16 & 0x8001 != 0 };
+        let (ctrl, v) = (pressed(0x11), pressed(0x56));
+        ctrl && v
     }
 
     pub fn size(tip: isize) -> (i32, i32) {
@@ -173,6 +207,9 @@ mod os {
     }
     pub fn mouse(_main: isize) -> Option<(i32, i32)> {
         None
+    }
+    pub fn paste_keys() -> bool {
+        false
     }
     pub fn size(_tip: isize) -> (i32, i32) {
         (0, 0)

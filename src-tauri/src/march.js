@@ -41,7 +41,7 @@
     button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid #3df5a7; outline-offset: 1px; }
     button.on { border-color: #3df5a7; color: #3df5a7; }
     h2 { font-size: 12px; font-weight: 600; color: #a0a5bb; margin: 14px 0 4px; }
-    .row { display: flex; gap: 4px; margin-bottom: 3px; scroll-margin: 220px 0 140px; }
+    .row { display: flex; gap: 4px; margin-bottom: 3px; scroll-margin: 220px 0 170px; }
     .row .copy { flex: 1; min-width: 0; height: 48px; padding: 0 10px 0 4px; display: flex; align-items: center; gap: 8px; text-align: left; }
     .row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .row .was { font-size: 11px; color: #a0a5bb; white-space: nowrap; }
@@ -103,7 +103,22 @@
     a.p = a.p || {};
     return a;
   };
-  const profile = () => profiles.find((p) => p.id === acct().profile) || profiles[0];
+  // The profile and the list's order are shared with the Troops panel: the calculator keeps, for each game account, the
+  // profiles it used, most recent first, and shows those at the top of its list (troops.js, "Respawn").
+  const RECENT = 'troopCalc.v1.rsRecent';
+  const recentAll = () => { try { return JSON.parse(localStorage.getItem(RECENT) || '{}') || {}; } catch (_) { return {}; } };
+  const listed = () => {
+    const ids = recentAll()[slot] || [], used = ids.map((id) => profiles.find((p) => p.id === id)).filter(Boolean);
+    return [...new Set([...used, ...profiles])];
+  };
+  const profile = () => ((recentAll()[slot] || []).some((id) => profiles.some((p) => p.id === id))
+    ? listed()[0] : profiles.find((p) => p.id === acct().profile) || profiles[0]);
+  function pickProfile(id) {
+    const all = recentAll();
+    all[slot] = [id, ...(all[slot] || []).filter((x) => x !== id)].slice(0, 200);
+    try { localStorage.setItem(RECENT, JSON.stringify(all)); } catch (_) { /* not shared */ }
+    acct().profile = id;
+  }
   const kept = (p) => {
     const k = (acct().p[p.id] = acct().p[p.id] || {});
     k.done = k.done || {};
@@ -194,13 +209,19 @@
   }
 
   // The label above the mouse while it's over the game (marchtip.rs); no troop = none.
-  const tip = (r) => { location.href = 'https://respawn.invalid/march-tip' + (r ? `?n=${r.count}&t=${encodeURIComponent(r.name)}${mem.behind ? '&ready=1' : extra(r)}` : ''); };
+  const tip = (r) => { location.href = 'https://respawn.invalid/march-tip' + (r ? `?n=${r.count}&t=${encodeURIComponent(r.name)}${mem.behind ? readyMark() : extra(r)}` : ''); };
 
   // Nothing on the way any more (another profile, other limits, ...).
-  const restart = () => { now = held = asked = null; tip(); };
+  const restart = () => {
+    // The last count was up but not pasted yet, so the game didn't pick up the first one again.
+    if (mem.auto && now) primed = null;
+    now = held = asked = null;
+    tip();
+  };
 
   // " (1 of 2)" while a troop takes several trainings, and what the label shows after the count.
   const turn = (r) => (r.turn ? ` (${r.turn} of ${r.parts})` : '');
+  const readyMark = () => `&ready=${mem.auto ? 2 : 1}`;
   const extra = (r) => (r.times ? `&x=${encodeURIComponent(r.times + turn(r))}` : '');
 
   /**
@@ -364,7 +385,7 @@
 
   function draw(focus, view) {
     const p = profile();
-    ui.pick.replaceChildren(...profiles.map((x) => el('option', { value: String(x.id), textContent: x.name })));
+    ui.pick.replaceChildren(...listed().map((x) => el('option', { value: String(x.id), textContent: x.name })));
     ui.body.hidden = !p;
     if (!p) { say(''); return; }
     ui.pick.value = String(p.id);
@@ -407,7 +428,7 @@
       now = primed = null;
       delete ticks[r.key];
       save();
-      say(`Get ready: paste once in the box for ${r.name} (the number will be wrong), then press ${key}.`);
+      say(`Get ready: paste once in the box for ${r.name} (the number will be wrong), then ${mem.auto ? 'select it all and paste again' : `press ${key}`}.`);
       draw(null, rowOf(r));
     };
     // Its turn: the next paste gives its count, and picks up the one after it.
@@ -419,6 +440,18 @@
       save();
       say(`Paste ${fmt(r.count)} for ${r.name}${turn(r)}.` + (after ? ` Next: ${after.name}.` : ' That is the last one.'));
       draw(null, rowOf(r));
+    };
+    // Back one: the troop above the one on the label (or the last one, when all are done) starts over.
+    ui.goBack = async () => {
+      if (asked || arrange) return;
+      const at = mine.findIndex((r) => r.key === (now || held));
+      const to = at >= 0 ? Math.max(0, at - 1) : mine.map(isDone).lastIndexOf(true);
+      if (to < 0) { say('Nothing to go back to yet.'); return; }
+      const r = mine[to];
+      if (!(await copy(clip(r)))) { say(`Couldn't copy. Type ${r.count} for ${r.name}.`); return; }
+      for (let i = to; i <= Math.max(at, to); i++) delete ticks[mine[i].key];
+      if (mem.behind) getReady(r); else copied(r);
+      tip(r);
     };
     /** What the "copy next" key does now: { n: to the clipboard, r: the troop on the label, ready, ok: once copied }. */
     ui.next = () => {
@@ -531,6 +564,9 @@
       if (r.status === 401) { profiles = []; draw(); say('Sign in to Clan Corner to see your profiles.'); return; }
       if (!r.ok) throw new Error();
       profiles = (await r.json()).profiles || [];
+      const id = (profile() || {}).id;
+      if (shown !== null && id !== shown) restart();
+      shown = id;
       draw();
       if (!profiles.length) say('No saved profiles yet. Make one in Troops first.');
     } catch (_) {
@@ -540,7 +576,9 @@
 
   function build() {
     ui = {};
-    ui.pick = el('select', { id: 'pick', onchange: () => { acct().profile = +ui.pick.value; restart(); save(); say(''); draw(); } });
+    ui.pick = el('select', { id: 'pick', onchange: () => {
+      shown = +ui.pick.value;
+      pickProfile(+ui.pick.value); restart(); save(); say(''); draw(); } });
     const reload = el('button', { textContent: 'Reload', title: 'Get your profiles again, after changing one in Troops', onclick: load });
     const limits = el('div', { className: 'limits' });
     for (const [key, name] of LIMITS) {
@@ -634,6 +672,14 @@
     } });
     ui.digitsLine = el('div', { className: 'line' }, ui.digits, el('label', { htmlFor: 'digits', textContent: 'Rearrange digits for the training box',
       title: 'The training box mixes up pasted digits, so they are copied in an order that comes out right there (and looks wrong in Notepad). Turn this off if the game stops doing that.' }));
+    ui.back = el('button', { textContent: '◀ Back one', title: 'Go back to the troop before this one and copy its count again', onclick: () => ui.goBack && ui.goBack() });
+    ui.auto = el('input', { type: 'checkbox', id: 'auto', checked: !!mem.auto, onchange: () => {
+      mem.auto = ui.auto.checked;
+      restart();
+      save();
+      say('');
+      draw();
+    } });
     ui.behind = el('input', { type: 'checkbox', id: 'behind', checked: mem.behind, onchange: () => {
       mem.behind = ui.behind.checked;
       restart();
@@ -659,7 +705,9 @@
     ui.body = el('div', {},
       el('div', { className: 'top' }, el('div', { className: 'line tabs' }, ui.tabMarch, ui.tabTrain), limits, ui.training,
         el('div', { className: 'line' }, ui.only, ui.onlyText, ui.gap, ui.progress, ui.arrange)),
-      ui.notes, ui.list, el('div', { className: 'foot' }, el('div', { className: 'line' }, ui.entered, again),
+      ui.notes, ui.list, el('div', { className: 'foot' }, el('div', { className: 'line' }, ui.back, ui.entered, again),
+        el('div', { className: 'line' }, ui.auto, el('label', { htmlFor: 'auto', textContent: 'Ctrl+V also copies the next one',
+          title: 'After you paste over the game, the next count is copied by itself, so you only need the copy key to start.' })),
         el('div', { className: 'line' }, ui.behind, el('label', { htmlFor: 'behind', textContent: 'The game pastes one behind',
           title: 'Ctrl+V in Total Battle gives the number from the paste before. Turn this off if the game ever stops doing that.' })), ui.digitsLine));
     ui.body.hidden = true;
@@ -677,7 +725,14 @@
     if (!next.r) { say(mem.tab === 'train' ? 'Every count is done. Press Clear ticks to start again.' : 'Every count is done. Press March entered or Clear ticks.'); return; }
     const mine = asked = next;
     setTimeout(() => { if (asked === mine) asked = null; }, 1500);
-    location.href = `https://respawn.invalid/march-copy?n=${next.n}&t=${encodeURIComponent(next.r.name)}&c=${next.r.count}${next.ready ? '&ready=1' : extra(next.r)}`;
+    location.href = `https://respawn.invalid/march-copy?n=${next.n}&t=${encodeURIComponent(next.r.name)}&c=${next.r.count}${next.ready ? readyMark() : extra(next.r)}`;
+  };
+  // Respawn: you pressed Ctrl+V over the game (marchtip.rs).
+  window.__respawnMarchPasted = () => {
+    if (!mem.auto || asked || !ui || ui.body.hidden || arrange || !(now || held)) return;
+    const next = ui.next();
+    if (next && !next.r) { now = held = null; tip(); say('Every count is done.'); draw(); return; }
+    window.__respawnMarchNext();
   };
   window.__respawnMarchCopied = (ok) => {
     const a = asked;
@@ -691,8 +746,22 @@
     if (String(s) === slot) return;
     slot = String(s);
     restart();
+    shown = (profile() || {}).id;
     if (ui && profiles.length) { say(''); draw(); }
   };
+
+  // A profile was picked in the Troops panel (or this panel is shown again): use the same one here.
+  let shown = null;
+  function follow() {
+    if (!ui || !profiles.length) return;
+    const top = (recentAll()[slot] || [])[0];
+    if (top && !profiles.some((p) => p.id === top)) { load(); return; }   // saved just now
+    const id = (profile() || {}).id;
+    if (id !== shown) { shown = id; restart(); say(''); }
+    draw();
+  }
+  addEventListener('storage', (e) => { if (e.key === RECENT) follow(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) follow(); });
 
   const script = (src) => new Promise((ok, no) => document.head.append(el('script', { src, onload: ok, onerror: no })));
   async function start() {

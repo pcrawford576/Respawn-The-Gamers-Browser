@@ -701,7 +701,7 @@ pub fn send_troops_account(app: &AppHandle) {
     let Some(slot) = *TROOPS_ACCT.lock().unwrap() else { return };
     for label in ["side-cc-troops", "side-cc-march"] {
         if let Some(wv) = app.get_webview(label) {
-            let _ = wv.eval(format!("window.__respawnTroopsAccount&&window.__respawnTroopsAccount('{slot}')"));
+            let _ = wv.eval(format!("window.__respawnSlot='{slot}';window.__respawnTroopsAccount&&window.__respawnTroopsAccount('{slot}')"));
         }
     }
 }

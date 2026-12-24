@@ -17,6 +17,8 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 pub const PANEL: &str = "cc-march";
 pub const PANEL_WIDTH: f64 = 360.0;
 pub const JS: &str = include_str!("march.js");
+/// For the Troops panel: follows the profile picked in the Battle Center.
+pub const SYNC_JS: &str = include_str!("marchsync.js");
 
 /// SHA-256 of "respawn-march:" and the name (the part before the @ if it's an e-mail address) in lower case.
 const SECOND_ADMIN: &str = "90f583aa7eaa844a5143352d0db290338f6522b542e3fca93ca7e23391f921a9";
@@ -79,6 +81,8 @@ pub fn follow_panel(app: &AppHandle) {
     }
     if !panel_open(app) {
         marchtip::hide();
+    } else if clancorner::has_march() {
+        marchtip::prepare(app);
     }
     if same(&want) {
         return;
@@ -127,11 +131,23 @@ pub fn next(app: &AppHandle) {
     }
 }
 
+/// You pressed Ctrl+V over the game: the panel may copy the next count (its tick box). A moment later, so the game has
+/// read the clipboard by then.
+pub fn pasted(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        if let (true, Some(wv)) = (panel_open(&app) && clancorner::has_march(), app.get_webview("side-cc-march")) {
+            let _ = wv.eval("window.__respawnMarchPasted && window.__respawnMarchPasted()");
+        }
+    });
+}
+
 /// Signals from the panel:
 /// - march-copy?n=312&t=Wind Lord VII puts the count on the clipboard and tells the panel. (The panel can't do it itself
 ///   then, because the game has the keyboard.) Only ever a whole number.
 ///   The label shows c instead of n: the game pastes one behind, so the clipboard can be a troop ahead (march.js).
-///   With ready=1 it asks for the one extra paste that gets that going.
+///   With ready=1 it asks for the one extra paste that gets that going (ready=2: the paste itself moves on).
 /// - march-tip?n=…&t=… only shows the label above the mouse (you clicked a troop in the panel); without t it goes away.
 pub fn catch_copy(app: &AppHandle, u: &Url) -> bool {
     if u.host_str() != Some(BRIDGE_HOST) || !matches!(u.path(), "/march-copy" | "/march-tip") {
@@ -139,7 +155,9 @@ pub fn catch_copy(app: &AppHandle, u: &Url) -> bool {
     }
     let get = |key: &str| u.query_pairs().find(|(k, _)| k == key).map(|(_, v)| v.into_owned()).unwrap_or_default();
     let (n, name) = (get("n"), get("t").chars().take(60).collect::<String>());
-    let count = if !get("ready").is_empty() {
+    let count = if get("ready") == "2" {
+        "paste once to get ready".to_string()
+    } else if !get("ready").is_empty() {
         let key = key_name();
         if key.is_empty() { "paste once first".to_string() } else { format!("paste once, then {key}") }
     } else {

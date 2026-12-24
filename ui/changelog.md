@@ -5,6 +5,9 @@ release.ps1 turns them into the new version's notes when you build.
 
 ## Unreleased
 
+## 0.1.11 - 2026-12-24
+- Fixes and improvements.
+
 ## 0.1.10 - 2026-12-23
 - Clan picker (left of the tab strip): each clan now lists the accounts you have open in it, with a check mark on the one you're on. Pick an account to go straight to its tab. Saved accounts that aren't open yet are listed below them.
 

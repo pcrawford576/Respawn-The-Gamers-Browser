@@ -698,6 +698,9 @@ fn ensure_panel(app: &AppHandle, panel: &str) {
     if panel == march::PANEL {
         builder = builder.initialization_script(march::JS);
     }
+    if panel == "cc-troops" && clancorner::has_march() {
+        builder = builder.initialization_script(march::SYNC_JS);
+    }
     if panel == "cc-troops" || panel == march::PANEL {
         // After every page load, tell the troop calculator (and the march helper) which game account tab you're on.
         let a3 = app.clone();
