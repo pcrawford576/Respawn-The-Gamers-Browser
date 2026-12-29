@@ -536,7 +536,7 @@ body.fullscreen #fullscreen-btn { color: #fff; border-color: var(--accent); back
 .up-link:hover { color: var(--accent); }
 #up-go:disabled { opacity: .5; cursor: default; filter: none; }
 
-/* ---------- Record (opens the Recording window; one account only) ---------- */
+/* ---------- Record (opens the Recording window; the two site admins only) ---------- */
 .rail-act[hidden], .rail-btn[hidden] { display: none; }
 .rail-act.recording { color: var(--danger); background: rgba(255, 92, 122, .14); }
 .rail-act.recording::before { background: var(--danger); }

@@ -89,7 +89,7 @@ pub struct CcAccount {
     /// The clan the sidebar shows (0 = none yet).
     pub clan: i64,
     pub site: String,
-    /// This account has the Record button (recorder.rs).
+    /// This account has the Record button (recorder.rs): the two site admins.
     pub recorder: bool,
     /// This account has the march helper (march.rs).
     pub march: bool,
@@ -309,6 +309,7 @@ pub async fn refresh(app: &AppHandle) -> CcAccount {
         sync_saved_names(app, &acct);
     }
     *ACCOUNT.lock().unwrap() = Some(acct.clone());
+    crate::attack::sync_soon(app); // Attack Alert starts or stops with the account
     if !has_recorder() {
         crate::recorder::shut(app);
     }
@@ -387,7 +388,7 @@ async fn read_account(app: &AppHandle) -> CcAccount {
     CcAccount {
         signed_in: true,
         offline: false,
-        recorder: crate::recorder::is_owner(me.user.email.as_deref()),
+        recorder: crate::march::allowed(me.user.site_admin, &me.user.username, me.user.email.as_deref()),
         march: crate::march::allowed(me.user.site_admin, &me.user.username, me.user.email.as_deref()),
         username: me.user.username,
         game_name: me.user.game_name,

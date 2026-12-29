@@ -87,6 +87,8 @@ pub struct Settings {
     pub clan_last_account: std::collections::BTreeMap<i64, u32>,
     /// Clan picker: each clan opens a submenu of its accounts (true), or clicking a clan just goes to it (false).
     pub clan_submenus: bool,
+    /// Attack Alert is on (attack.rs; only the accounts that have it can turn it on).
+    pub attack_alert: bool,
 }
 
 impl Default for Settings {
@@ -123,6 +125,7 @@ impl Default for Settings {
             tabs_all: false,
             clan_last_account: Default::default(),
             clan_submenus: true,
+            attack_alert: false,
         }
     }
 }

@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod adblock;
+mod attack;
+mod attack_data;
 mod autoclick;
 mod capture;
 mod clancorner;
@@ -563,10 +565,12 @@ fn spawn_tab_webview(app: &AppHandle, id: u32, url: &str) {
         Ok(u) if !is_newtab(url) => WebviewUrl::External(u),
         _ => WebviewUrl::App("newtab.html".into()),
     };
-    let (account, binds) = {
+    attack::new_page(app, id);
+    let (account, binds, alert) = {
         let st = app.state::<Mutex<Browser>>();
         let b = st.lock().unwrap();
-        (b.tabs.iter().find(|t| t.id == id).map(|t| t.account).unwrap_or(0), b.settings.keybinds.clone())
+        let account = b.tabs.iter().find(|t| t.id == id).map(|t| t.account).unwrap_or(0);
+        (account, b.settings.keybinds.clone(), b.settings.attack_alert)
     };
     let (a1, a2, a3, a4) = (app.clone(), app.clone(), app.clone(), app.clone());
 
@@ -575,6 +579,8 @@ fn spawn_tab_webview(app: &AppHandle, id: u32, url: &str) {
         .initialization_script(LINK_MENU_JS)
         .initialization_script(GAME_RECOVER_JS)
         .initialization_script(keys::FS_BADGE_JS)
+        // Attack Alert: the game keeps going in background tabs (the game may be in a frame).
+        .initialization_script_for_all_frames(attack::awake_js(alert))
         // Discord: chat-only view + translator (does nothing on other sites).
         .initialization_script(discord::script("tab"));
     // Your keyboard shortcuts work inside pages and games too.
@@ -616,7 +622,9 @@ fn spawn_tab_webview(app: &AppHandle, id: u32, url: &str) {
                 t.url = url;
                 t.loading = loading;
             });
-            if !loading {
+            if loading {
+                attack::loading(&a2, id);
+            } else {
                 keys::push_fs_badge(&a2);
             }
         })
@@ -2051,7 +2059,9 @@ fn main() {
             recorder::rec_stop,
             recorder::rec_reload,
             recorder::rec_open_folder,
-            recorder::rec_close
+            recorder::rec_close,
+            attack::toggle_attack_alert,
+            attack::attack_status
         ])
         .on_menu_event(|app, event| {
             handle_tab_menu(app, event.id().as_ref());

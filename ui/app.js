@@ -18,6 +18,7 @@ function render() {
   if (!state) return;
   document.body.classList.toggle('game', state.game_mode);
   $('#autoclick-pill').hidden = !state.autoclick;
+  $('#attack-btn').classList.toggle('active', !!state.settings?.attack_alert);
   $('#shield').classList.toggle('on', state.adblock_active);
   $('#shield').title = state.adblock_active ? 'Ad & tracker blocking: on' : 'Ad & tracker blocking: off';
 
@@ -205,13 +206,14 @@ listen('stats', (e) => {
 });
 
 let toastTimer;
-listen('toast', (e) => {
+function toast(text, ms = 2800) {
   const t = $('#toast');
-  t.textContent = e.payload;
+  t.textContent = text;
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (t.hidden = true), 2800);
-});
+  toastTimer = setTimeout(() => (t.hidden = true), ms);
+}
+listen('toast', (e) => toast(e.payload));
 
 invoke('get_state').then((s) => { state = s; render(); });
 
@@ -836,7 +838,7 @@ function renderCc(a) {
   if (mgr) renderMgr();
   const name = a.signedIn ? (a.gameName || a.username) : '';
   $('#rec-btn').hidden = !a.recorder;
-  $('#march-btn').hidden = !a.march;
+  $('#march-btn').hidden = $('#attack-btn').hidden = !a.march;
   const btn = $('#cc-btn');
   const av = $('#cc-avatar');
   btn.classList.toggle('signed-in', !!a.signedIn);
@@ -872,7 +874,7 @@ function checkCc() {
 
 listen('cc-account', (e) => renderCc(e.payload));
 $('#cc-btn').addEventListener('click', () => invoke('cc_menu'));
-// The Recording window (one account only): the button opens it and closes it.
+// The Recording window (the two site admins): the button opens it and closes it.
 $('#rec-btn').addEventListener('click', () => invoke('toggle_recorder'));
 listen('recorder', (e) => {
   const b = $('#rec-btn');
@@ -881,6 +883,23 @@ listen('recorder', (e) => {
   b.title = e.payload.recording ? 'Recording is on. Click to end it and close the Recording window'
     : e.payload.open ? 'Close the Recording window'
       : 'Open the Recording window: record the game\'s network and your clicks';
+});
+// Attack Alert (the two site admins): the button turns it on and off; it goes red while an attack is on its way.
+let attackTimer;
+$('#attack-btn').addEventListener('click', () => invoke('toggle_attack_alert').catch(() => {}));
+$('#attack-btn').addEventListener('mouseenter', async (e) => {
+  const lines = await invoke('attack_status').catch(() => []);
+  $('#attack-btn').title = state?.settings?.attack_alert
+    ? ['Attack Alert is on. Click to turn it off', ...(lines.length ? lines : ['No game tabs open'])].join('\n')
+    : 'Attack Alert is off. Click to turn it on: when somebody attacks you, Respawn goes to that account and opens the tree';
+});
+listen('attack', (e) => {
+  const { text, secs } = e.payload, b = $('#attack-btn');
+  toast(text, secs ? 9000 : 6000);
+  if (!secs) return;
+  b.classList.add('recording');   // red, pulsing
+  clearTimeout(attackTimer);
+  attackTimer = setTimeout(() => b.classList.remove('recording'), Math.min(secs, 3600) * 1000);
 });
 checkCc();
 // Catch a sign-out made on the website (or a new picture) when Respawn comes back to the front, at most every 5 minutes.

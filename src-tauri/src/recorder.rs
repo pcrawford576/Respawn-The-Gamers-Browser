@@ -1,6 +1,6 @@
 //! "Record": the Chest Collector's click + network recorder, for the game tab in Respawn.
 //!
-//! Only one Clan Corner account sees it (`allowed`). The Record button in the left bar opens a small Recording window
+//! Only the two site admins see it (`march::allowed`). The Record button in the left bar opens a small Recording window
 //! and closes it again; closing the window ends the recording. While it's on, the tab you started it on is recorded:
 //!
 //! - the network: what the game page sends to and receives from its server, read through the browser's own DevTools
@@ -40,7 +40,7 @@ const MAX_PAYLOAD_CHARS: usize = 4 * 1024 * 1024;
 const JPEG_QUALITY: u8 = 85;
 // Large buffers, so a reply's contents are still there when we ask for them (the game downloads ~400 MB at login).
 const NETWORK_SETTINGS: &str = r#"{"maxTotalBufferSize":1073741824,"maxResourceBufferSize":268435456}"#;
-const AUTO_ATTACH: &str = r#"{"autoAttach":true,"waitForDebuggerOnStart":false,"flatten":true}"#;
+pub const AUTO_ATTACH: &str = r#"{"autoAttach":true,"waitForDebuggerOnStart":false,"flatten":true}"#;
 
 /// Every browser event that's written down.
 const EVENTS: &[&str] = &[
@@ -59,7 +59,7 @@ const EVENTS: &[&str] = &[
 
 // ---------- who may use it ----------
 
-/// The one Clan Corner account that has the recorder. Kept as a fingerprint (SHA-256 of "respawn-recorder:" and the
+/// The first of the two site admins (`march::allowed` checks for both). Kept as a fingerprint (SHA-256 of "respawn-recorder:" and the
 /// e-mail address in lower case) because Respawn's source code is public.
 const OWNER: &str = "0601185bebc9322a42ec743ff1da1714128a6c1fb599a3676b3b27c0c9cb3fe4";
 
@@ -70,7 +70,7 @@ pub fn is_owner(email: Option<&str>) -> bool {
     hash.iter().map(|b| format!("{b:02x}")).collect::<String>() == OWNER
 }
 
-/// Commands from the Recording window, while the right account is signed in.
+/// Commands from the Recording window, while one of the two site admins is signed in.
 fn guard(webview: &Webview) -> Result<(), String> {
     if webview.label() == WINDOW && clancorner::has_recorder() {
         Ok(())
@@ -113,6 +113,11 @@ static LAST: Mutex<Option<String>> = Mutex::new(None);
 
 fn active() -> Option<Arc<Active>> {
     ACTIVE.lock().unwrap().clone()
+}
+
+/// This tab is being recorded.
+pub fn recording(tab: u32) -> bool {
+    active().is_some_and(|a| a.tab == tab)
 }
 
 impl Active {
@@ -489,6 +494,7 @@ fn stop(app: &AppHandle) {
     }
     *LAST.lock().unwrap() = a.dir.file_name().map(|n| n.to_string_lossy().into_owned());
     *ACTIVE.lock().unwrap() = None;
+    crate::attack::recording_ended(app, a.tab);
 }
 
 #[cfg(windows)]
@@ -774,10 +780,10 @@ mod hands {
 // ---------- the browser's DevTools events ----------
 
 /// A command's answer (JSON), or why there's none.
-type Answer = Box<dyn FnOnce(Result<String, String>) + Send>;
+pub type Answer = Box<dyn FnOnce(Result<String, String>) + Send>;
 
 #[cfg(windows)]
-mod browser {
+pub mod browser {
     use super::{Active, Answer, Net, Stamp, AUTO_ATTACH, EVENTS, NETWORK_SETTINGS};
     use std::cell::RefCell;
     use std::sync::Arc;
@@ -829,7 +835,7 @@ mod browser {
         });
     }
 
-    pub fn listen(wv: &Webview, a: Arc<Active>) {
+    pub(super) fn listen(wv: &Webview, a: Arc<Active>) {
         let _ = wv.with_webview(move |pw| unsafe {
             let Ok(core) = pw.controller().CoreWebView2() else {
                 a.problem("The browser didn't let Respawn record the network.");
@@ -889,12 +895,12 @@ mod browser {
 }
 
 #[cfg(not(windows))]
-mod browser {
+pub mod browser {
     use super::{Active, Answer};
     use std::sync::Arc;
     use tauri::{AppHandle, Webview};
     pub fn call(_wv: &Webview, _s: Option<String>, _m: &'static str, _p: String, _done: Option<Answer>) {}
-    pub fn listen(_wv: &Webview, _a: Arc<Active>) {}
+    pub(super) fn listen(_wv: &Webview, _a: Arc<Active>) {}
     pub fn forget(_app: &AppHandle, _tab: u32) {}
 }
 
