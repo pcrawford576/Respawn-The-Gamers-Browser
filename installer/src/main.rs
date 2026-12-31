@@ -433,6 +433,7 @@ fn uninstall(dir: Option<PathBuf>) -> Result<(), String> {
     let target = dir.clone();
     let left = ui::busy("Uninstalling Respawn…", "", move || {
         sys::remove_shortcuts(&target);
+        sys::forget_notifications();
         let mut left = vec![];
         for f in [APP_EXE, "Respawn.exe.old", "Respawn.exe.new", MARKER] {
             let p = target.join(f);

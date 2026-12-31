@@ -6,6 +6,7 @@ mod attack;
 mod attack_data;
 mod autoclick;
 mod capture;
+mod chat;
 mod clancorner;
 mod discord;
 mod history;
@@ -67,6 +68,8 @@ pub struct Tab {
     pub account: u32,
     /// Name you gave this tab (e.g. the in-game account name).
     pub name: Option<String>,
+    /// Private messages in the game since you were last on this tab (chat.rs).
+    pub chats: u32,
 }
 
 pub struct Browser {
@@ -115,6 +118,8 @@ struct TabInfo {
     name: Option<String>,
     /// Clan group (its saved account's Clan Corner clan; 0 = Other tabs).
     group: i64,
+    /// New private messages in the game: its tab flashes.
+    chats: u32,
 }
 
 /// A clan group in the tab strip's clan picker.
@@ -124,6 +129,8 @@ struct GroupInfo {
     name: String,
     /// Open tabs in it.
     tabs: usize,
+    /// New private messages for its accounts.
+    chats: u32,
 }
 
 #[derive(Serialize, Clone)]
@@ -173,6 +180,7 @@ fn snapshot(b: &Browser) -> Snapshot {
                 account: t.account,
                 name: t.name.clone(),
                 group: settings::tab_group(&b.settings, t.account),
+                chats: t.chats,
             })
             .collect(),
         groups: settings::group_order(&b.settings)
@@ -181,6 +189,7 @@ fn snapshot(b: &Browser) -> Snapshot {
                 id,
                 name: settings::group_name(&b.settings, id),
                 tabs: b.tabs.iter().filter(|t| settings::tab_group(&b.settings, t.account) == id).count(),
+                chats: b.tabs.iter().filter(|t| settings::tab_group(&b.settings, t.account) == id).map(|t| t.chats).sum(),
             })
             .collect(),
         group: b
@@ -566,11 +575,11 @@ fn spawn_tab_webview(app: &AppHandle, id: u32, url: &str) {
         _ => WebviewUrl::App("newtab.html".into()),
     };
     attack::new_page(app, id);
-    let (account, binds, alert) = {
+    let (account, binds, awake) = {
         let st = app.state::<Mutex<Browser>>();
         let b = st.lock().unwrap();
         let account = b.tabs.iter().find(|t| t.id == id).map(|t| t.account).unwrap_or(0);
-        (account, b.settings.keybinds.clone(), b.settings.attack_alert)
+        (account, b.settings.keybinds.clone(), attack::awake(&b.settings))
     };
     let (a1, a2, a3, a4) = (app.clone(), app.clone(), app.clone(), app.clone());
 
@@ -579,8 +588,8 @@ fn spawn_tab_webview(app: &AppHandle, id: u32, url: &str) {
         .initialization_script(LINK_MENU_JS)
         .initialization_script(GAME_RECOVER_JS)
         .initialization_script(keys::FS_BADGE_JS)
-        // Attack Alert: the game keeps going in background tabs (the game may be in a frame).
-        .initialization_script_for_all_frames(attack::awake_js(alert))
+        // Attack Alert and chat notifications: the game keeps going in background tabs (the game may be in a frame).
+        .initialization_script_for_all_frames(attack::awake_js(awake))
         // Discord: chat-only view + translator (does nothing on other sites).
         .initialization_script(discord::script("tab"));
     // Your keyboard shortcuts work inside pages and games too.
@@ -825,6 +834,7 @@ fn add_tab(
             pinned,
             account,
             name: None,
+            chats: 0,
         });
         id
     };
@@ -1077,14 +1087,23 @@ async fn toggle_sidebar(app: AppHandle, webview: Webview, panel: String) -> Resu
     Ok(())
 }
 
-/// A clan's open account tabs, in tab order: (tab, the account's name, it's the tab you're on).
-fn open_accounts(tabs: &[Tab], active: Option<u32>, s: &Settings, group: i64) -> Vec<(u32, String, bool)> {
+/// "2 open", or "2 open · new message" while private messages in the game wait for you there.
+fn open_note(open: &str, chats: u32) -> String {
+    match chats {
+        0 => open.to_string(),
+        1 => format!("{open} · new message"),
+        n => format!("{open} · {n} new messages"),
+    }
+}
+
+/// A clan's open account tabs, in tab order: (tab, the account's name, it's the tab you're on, new messages).
+fn open_accounts(tabs: &[Tab], active: Option<u32>, s: &Settings, group: i64) -> Vec<(u32, String, bool, u32)> {
     tabs.iter()
         .filter(|t| group != 0 && settings::tab_group(s, t.account) == group)
         .map(|t| {
             let saved = s.saved_accounts.iter().find(|a| a.slot == t.account).map(|a| a.name.clone());
             let name = saved.filter(|n| !n.trim().is_empty()).or_else(|| t.name.clone()).unwrap_or_else(|| t.title.clone());
-            (t.id, name, active == Some(t.id))
+            (t.id, name, active == Some(t.id), t.chats)
         })
         .collect()
 }
@@ -1098,7 +1117,7 @@ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String> 
         let b = st.lock().unwrap();
         let current = b.active.and_then(|a| b.tabs.iter().find(|t| t.id == a)).map(|t| settings::tab_group(&b.settings, t.account));
         let saved = settings::account_groups(&b.settings);
-        type Group = (i64, String, usize, Vec<(u32, String, bool)>, Vec<settings::SavedAccount>);
+        type Group = (i64, String, Vec<(u32, String, bool, u32)>, Vec<settings::SavedAccount>, usize);
         let groups: Vec<Group> = settings::group_order(&b.settings)
             .into_iter()
             .map(|id| {
@@ -1108,9 +1127,11 @@ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String> 
                     .filter(|(g, _, _)| *g == id && id != 0)
                     .flat_map(|(_, _, list)| list.iter().filter(|a| !b.tabs.iter().any(|t| t.account == a.slot)).cloned())
                     .collect();
-                (id, settings::group_name(&b.settings, id), open, open_accounts(&b.tabs, b.active, &b.settings, id), closed)
+                let chats = b.tabs.iter().filter(|t| settings::tab_group(&b.settings, t.account) == id).map(|t| t.chats).sum();
+                let label = format!("{}   ({})", settings::group_name(&b.settings, id), open_note(&format!("{open} open"), chats));
+                (id, label, open_accounts(&b.tabs, b.active, &b.settings, id), closed, open)
             })
-            .filter(|(id, _, open, _, closed)| *open > 0 || !closed.is_empty() || *id == 0)
+            .filter(|(id, _, _, closed, open)| *open > 0 || !closed.is_empty() || *id == 0)
             .collect();
         // Per clan: the name of the account "Go to this clan" will take you to.
         let last_names: std::collections::HashMap<i64, String> = groups
@@ -1123,8 +1144,8 @@ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String> 
     app.run_on_main_thread(move || {
         let build = || -> tauri::Result<Menu<tauri::Wry>> {
             let menu = Menu::new(&a)?;
-            for (id, name, open, accounts, closed) in &groups {
-                let label = format!("{name}   ({open} open)");
+            for (id, label, accounts, closed, open) in &groups {
+                let label = label.clone();
                 if !submenus {
                     // Simple mode: click the clan to go to it (the account you were last on there).
                     let usable = *open > 0 || last_names.contains_key(id);
@@ -1142,8 +1163,8 @@ async fn clan_tabs_menu(app: AppHandle, webview: Webview) -> Result<(), String> 
                     };
                     sub.append(&MenuItem::with_id(&a, format!("ctab:go:{id}"), go, true, None::<&str>)?)?;
                     sub.append(&PredefinedMenuItem::separator(&a)?)?;
-                    for (tab, acc, here) in accounts {
-                        sub.append(&CheckMenuItem::with_id(&a, format!("ctab:tab:{tab}"), format!("{acc}   (open)"), true, *here, None::<&str>)?)?;
+                    for (tab, acc, here, chats) in accounts {
+                        sub.append(&CheckMenuItem::with_id(&a, format!("ctab:tab:{tab}"), format!("{acc}   ({})", open_note("open", *chats)), true, *here, None::<&str>)?)?;
                     }
                     if !accounts.is_empty() && !closed.is_empty() {
                         sub.append(&PredefinedMenuItem::separator(&a)?)?;
@@ -1297,8 +1318,12 @@ async fn save_settings(app: AppHandle, webview: Webview, settings: Settings) -> 
     keys::complete(&mut settings.keybinds);
     settings.autoclick_ms = settings.autoclick_ms.max(autoclick::MIN_INTERVAL_MS);
     settings::save(&app, &settings);
+    if !settings.chat_alerts {
+        chat::clear_all(&app);
+    }
     app.state::<Mutex<Browser>>().lock().unwrap().settings = settings;
     emit_state(&app);
+    attack::settings_changed(&app);
     discord::refresh_pages(&app);
     keys::apply(&app);
     Ok(())

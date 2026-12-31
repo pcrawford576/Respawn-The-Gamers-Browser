@@ -45,6 +45,8 @@ function shownTabs() {
   return state.tabs.filter((t) => t.group === state.group);
 }
 
+const newMessages = (n) => (n === 1 ? '1 new message' : `${n} new messages`);
+
 function renderClanPicker() {
   const btn = $('#clan-tabs-btn');
   const groups = state.groups || [];
@@ -60,8 +62,12 @@ function renderClanPicker() {
   more.hidden = !others;
   more.textContent = `+${others}`;
   btn.classList.toggle('all', all);
+  // Private messages in the game: flashes until you've been to each account's tab.
+  const chats = groups.filter((g) => g.chats > 0);
+  btn.classList.toggle('chat', chats.length > 0);
   btn.title = (all ? 'Showing every tab' : `Showing ${cur?.name || 'Other tabs'}`) +
     (others ? ` · ${others} more tab${others === 1 ? '' : 's'} in ${used.length - 1} other group${used.length === 2 ? '' : 's'}` : '') +
+    chats.map((g) => `\n${newMessages(g.chats)} in ${g.name}`).join('') +
     '\nClick to pick a clan and see its accounts';
 }
 
@@ -75,12 +81,13 @@ function renderTabs() {
     el.dataset.id = t.id;
     const isActive = t.id === state.active;
     el.className = 'tab' + (isActive ? ' active' : '') + (t.pinned ? ' pinned' : '') +
-      (t.discarded ? ' sleeping' : '') + (t.loading && !t.discarded ? ' loading' : '');
+      (t.discarded ? ' sleeping' : '') + (t.chats ? ' chat' : '') + (t.loading && !t.discarded ? ' loading' : '');
     const status = t.discarded ? 'Unloaded — click to reload'
       : !isActive ? 'Hibernating — still loaded, using minimal resources' : '';
     // A tab's own name prefixes its title: "Basketkase – Total Battle".
     const tabName = t.name;
     el.title = (tabName ? tabName + '\n' : '') + (t.title || t.url) + (status ? '\n' + status : '') +
+      (t.chats ? `\n${newMessages(t.chats)}` : '') +
       (t.pinned ? '\nKept loaded (never unloaded)' : '') + '\nRight-click to save the account';
     const baseTitle = t.title || hostOf(t.url) || 'New Tab';
     // With a name, keep just the site part ("Total Battle: Tactical War Game" → "Total Battle").
@@ -972,6 +979,7 @@ function openSettings() {
   $('#kb-msg').textContent = '';
   renderKeybinds();
   $('#s-isolate').checked = s.isolate_tabs !== false;
+  $('#s-chat').checked = s.chat_alerts !== false;
   $('#s-dsplit').checked = s.discord_split !== false;
   $('#s-deepl').value = s.deepl_key || '';
   $('#s-trto').value = s.translate_to || 'EN-US';
@@ -1009,6 +1017,7 @@ $('#settings-save').addEventListener('click', async () => {
     keybinds: { ...kbDraft },
     autoclick_ms: Math.max(10, num('#s-acms') || 100),
     isolate_tabs: $('#s-isolate').checked,
+    chat_alerts: $('#s-chat').checked,
     discord_split: $('#s-dsplit').checked,
     deepl_key: $('#s-deepl').value.trim(),
     translate_to: $('#s-trto').value,

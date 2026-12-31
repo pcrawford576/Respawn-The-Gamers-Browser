@@ -23,6 +23,10 @@ Respawn is a web browser, so in practice:
   clancorner.com keeps. **Sign out** deletes the sign-in from your computer.
 - **Saved accounts:** names you give your tabs, and which clan and linked game account each one
   goes with, are kept in your local settings, not sent anywhere.
+- **Total Battle chat notifications:** Respawn reads the private messages the game receives in your
+  open tabs, only to show them to you as Windows notifications (which Windows may keep in its
+  notification center). Respawn doesn't save them or send them anywhere. You can turn this off in
+  Settings.
 - **DeepL translator (optional):** only if you add your own DeepL API key and use the Discord
   translator, the text being translated is sent to DeepL (api.deepl.com or api-free.deepl.com)
   under your DeepL account. Your key is stored only in your local settings.

@@ -288,6 +288,12 @@ if ($env:RS_MENU -and (Test-Path -LiteralPath $env:RS_MENU) -and -not (Get-Child
     powershell(PS, &shortcut_env(dir));
 }
 
+/// Respawn's name and icon for Windows notifications (src-tauri\src\chat.rs puts them there).
+pub fn forget_notifications() {
+    let key = wide(r"Software\Classes\AppUserModelId\gg.respawn.browser");
+    unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, key.as_ptr()) };
+}
+
 /// After this program ends, deletes `file` and then `dir` if it's empty.
 /// (A running program can't delete its own file, so a hidden command does it a moment later.)
 pub fn delete_after_exit(file: &Path, dir: &Path) {

@@ -11,6 +11,8 @@
   --game: #a46bff;
   --game-dim: rgba(164, 107, 255, 0.18);
   --danger: #ff5c7a;
+  --chat: #ffc24b;
+  --chat-dim: rgba(255, 194, 75, .2);
   --tab-h: 38px;
   --bar-h: 46px;
   --rail-w: 52px;
@@ -89,6 +91,18 @@ svg { width: 18px; height: 18px; fill: currentColor; display: block; }
 .tab.sleeping .mono-icon { color: var(--muted); }
 .tab.loading .mono-icon { animation: pulse 1s ease-in-out infinite; }
 @keyframes pulse { 50% { box-shadow: 0 0 0 3px var(--accent-dim); } }
+/* A private message in the game (chat.rs): the account's tab and its clan flash until you go there */
+.tab.chat, #clan-tabs-btn.chat { animation: chat-flash 1s steps(1) infinite; }
+.tab.chat { opacity: 1; }
+@keyframes chat-flash {
+  0% { background: var(--chat); color: #1b1200; }
+  50% { background: var(--chat-dim); color: var(--text); }
+}
+#clan-tabs-btn.chat { border-color: var(--chat); }
+#clan-tabs-btn.chat svg, #clan-tabs-btn.chat .caret { color: inherit; }
+@media (prefers-reduced-motion: reduce) {
+  .tab.chat, #clan-tabs-btn.chat { animation: none; background: var(--chat); color: #1b1200; }
+}
 .tab .title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tab .zz { font-size: 10px; color: var(--muted); font-family: var(--mono); }
 .tab .close {

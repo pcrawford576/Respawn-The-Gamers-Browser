@@ -5,6 +5,9 @@ release.ps1 turns them into the new version's notes when you build.
 
 ## Unreleased
 
+## 0.1.16 - 2026-12-30
+- Total Battle chat notifications: when one of your accounts gets a private message, Windows shows a notification with the clan, account and message. Respawn's taskbar icon flashes, and so do the account's tab and its clan, until you go there. Click the notification to go straight to the account. Turn it off in Settings → Total Battle chat.
+
 ## 0.1.15 - 2026-12-29
 - Added Alert System
 

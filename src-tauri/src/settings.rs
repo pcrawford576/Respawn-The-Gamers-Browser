@@ -89,6 +89,8 @@ pub struct Settings {
     pub clan_submenus: bool,
     /// Attack Alert is on (attack.rs; only the accounts that have it can turn it on).
     pub attack_alert: bool,
+    /// Private messages in Total Battle: Windows notification, and the taskbar icon, tab and clan flash (chat.rs).
+    pub chat_alerts: bool,
 }
 
 impl Default for Settings {
@@ -126,6 +128,7 @@ impl Default for Settings {
             clan_last_account: Default::default(),
             clan_submenus: true,
             attack_alert: false,
+            chat_alerts: true,
         }
     }
 }

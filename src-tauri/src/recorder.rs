@@ -870,6 +870,9 @@ pub mod browser {
                 }
             })));
             // The new interface (Nov 2026) talks to the game server from a frame or worker of the page: those too.
+            // Off first: frames and workers the chat notifications or Attack Alert already listen to are announced again,
+            // so they get this much room for replies too.
+            send(&core, None, "Target.setAutoAttach", &AUTO_ATTACH.replacen("true", "false", 1), None);
             send(&core, None, "Target.setAutoAttach", AUTO_ATTACH, None);
         });
     }

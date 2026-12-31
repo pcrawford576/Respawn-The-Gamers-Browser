@@ -9,8 +9,10 @@
 //! - A hidden page stops drawing, and with it the game stops asking its server. `awake_js` keeps it going, slowly.
 //!
 //! For the same two accounts as the Battle Center (march.rs), and off until turned on with the button in the left bar.
+//! The listening here is also what the chat notifications (chat.rs, for everybody) use.
 
 use crate::attack_data::{self, Attack, Board, Row};
+use crate::chat::{self, Chat};
 use crate::{clancorner, recorder, settings, Browser};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -22,6 +24,15 @@ use tauri::{AppHandle, Emitter, Manager, Url, UserAttentionType, Webview};
 
 /// The game's replies are small; this only has to hold them until they're read.
 const NETWORK_SETTINGS: &str = r#"{"maxTotalBufferSize":67108864,"maxResourceBufferSize":16777216}"#;
+/// With only the chat notifications on no replies are read, so next to none are kept.
+const NETWORK_SETTINGS_CHAT: &str = r#"{"maxTotalBufferSize":262144,"maxResourceBufferSize":65536}"#;
+/// The tabs are being watched for attacks too (not only for chat).
+static ATTACKS: AtomicBool = AtomicBool::new(false);
+
+fn network_settings() -> &'static str {
+    if ATTACKS.load(Ordering::SeqCst) { NETWORK_SETTINGS } else { NETWORK_SETTINGS_CHAT }
+}
+
 /// After going to an account, stay there this long before another attack may take you to a different one.
 const STAY: Duration = Duration::from_secs(12);
 
@@ -81,7 +92,10 @@ impl Watch {
 /// Starts watching the game tabs that should be, and stops the rest. Off the main thread.
 fn sync(app: &AppHandle) {
     let _one = CHANGING.lock().unwrap();
-    let games: Vec<u32> = if on(app) {
+    let attacks = on(app);
+    // Watching for something else than before: start over.
+    let anew = ATTACKS.swap(attacks, Ordering::SeqCst) != attacks;
+    let games: Vec<u32> = if attacks || chat::on(app) {
         let st = app.state::<Mutex<Browser>>();
         let b = st.lock().unwrap();
         b.tabs.iter().filter(|t| !t.discarded && is_game(&t.url)).map(|t| t.id).collect()
@@ -91,7 +105,7 @@ fn sync(app: &AppHandle) {
     let old: Vec<Arc<Watch>> = {
         let mut w = WATCHES.lock().unwrap();
         let w = w.get_or_insert_with(HashMap::new);
-        let gone: Vec<u32> = w.keys().copied().filter(|id| !games.contains(id)).collect();
+        let gone: Vec<u32> = w.keys().copied().filter(|id| anew || !games.contains(id)).collect();
         gone.iter().filter_map(|id| w.remove(id)).collect()
     };
     for w in old {
@@ -152,6 +166,7 @@ pub fn recording_ended(app: &AppHandle, tab: u32) {
 
 fn read_loop(app: AppHandle, wv: Webview, w: Arc<Watch>, rx: Receiver<Msg>) {
     let mut board = Board::default();
+    let mut talk = Chat::default();
     // Requests to the game's server that aren't answered yet.
     let mut waiting: HashMap<String, ()> = HashMap::new();
     let key = |session: &Option<String>, id: &str| format!("{}|{id}", session.as_deref().unwrap_or(""));
@@ -163,6 +178,16 @@ fn read_loop(app: AppHandle, wv: Webview, w: Arc<Watch>, rx: Receiver<Msg>) {
                 waiting.clear();
                 vec![]
             }
+            Msg::Event { name: "Network.webSocketFrameReceived", json, .. } => {
+                let said = serde_json::from_str::<Value>(&json).ok();
+                let note = said.and_then(|e| talk.heard(e["response"]["payloadData"].as_str()?));
+                if let Some(note) = note {
+                    chat::arrived(&app, w.tab, note);
+                }
+                vec![]
+            }
+            // Only chat notifications are on: nothing else to read.
+            Msg::Event { name, .. } if name.starts_with("Network.") && !ATTACKS.load(Ordering::SeqCst) => vec![],
             Msg::Event { name, json, session } => {
                 let Ok(e) = serde_json::from_str::<Value>(&json) else { continue };
                 let id = e["requestId"].as_str().unwrap_or("").to_string();
@@ -170,7 +195,7 @@ fn read_loop(app: AppHandle, wv: Webview, w: Arc<Watch>, rx: Receiver<Msg>) {
                     "Target.attachedToTarget" => {
                         if let (Some(sid), false) = (e["sessionId"].as_str(), recorder::recording(w.tab)) {
                             let sid = Some(sid.to_string());
-                            recorder::browser::call(&wv, sid.clone(), "Network.enable", NETWORK_SETTINGS.into(), None);
+                            recorder::browser::call(&wv, sid.clone(), "Network.enable", network_settings().into(), None);
                             recorder::browser::call(&wv, sid, "Target.setAutoAttach", recorder::AUTO_ATTACH.into(), None);
                         }
                     }
@@ -242,7 +267,7 @@ struct Job {
 }
 
 /// The account's name, as on its tab.
-fn tab_name(app: &AppHandle, tab: u32) -> String {
+pub fn tab_name(app: &AppHandle, tab: u32) -> String {
     let st = app.state::<Mutex<Browser>>();
     let b = st.lock().unwrap();
     let Some(t) = b.tabs.iter().find(|t| t.id == tab) else { return "your account".into() };
@@ -250,7 +275,7 @@ fn tab_name(app: &AppHandle, tab: u32) -> String {
     t.name.clone().or(saved).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| t.title.clone())
 }
 
-fn active_tab(app: &AppHandle) -> Option<u32> {
+pub fn active_tab(app: &AppHandle) -> Option<u32> {
     app.state::<Mutex<Browser>>().lock().unwrap().active
 }
 
@@ -459,12 +484,7 @@ pub async fn toggle_attack_alert(app: AppHandle, webview: Webview) -> Result<(),
     };
     settings::save(&app, &s);
     crate::emit_state(&app);
-    for id in &games {
-        if let Some(wv) = app.get_webview(&format!("tab-{id}")) {
-            let _ = wv.eval(format!("window.__respawnAwake && window.__respawnAwake({now_on})"));
-        }
-    }
-    sync_soon(&app);
+    settings_changed(&app);
     let text = match (now_on, games.is_empty()) {
         (true, false) => "Attack Alert is on. Reload each open game tab once (Ctrl+R), so it learns where your troops are",
         (true, true) => "Attack Alert is on",
@@ -472,6 +492,27 @@ pub async fn toggle_attack_alert(app: AppHandle, webview: Webview) -> Result<(),
     };
     tell(&app, text.into(), 0);
     Ok(())
+}
+
+/// The game has to keep going in background tabs.
+pub fn awake(s: &settings::Settings) -> bool {
+    s.attack_alert || s.chat_alerts
+}
+
+/// Attack Alert or the chat notifications were turned on or off: tells the open game tabs, and starts or stops watching.
+pub fn settings_changed(app: &AppHandle) {
+    let (awake, games) = {
+        let st = app.state::<Mutex<Browser>>();
+        let b = st.lock().unwrap();
+        let games: Vec<u32> = b.tabs.iter().filter(|t| !t.discarded && is_game(&t.url)).map(|t| t.id).collect();
+        (awake(&b.settings), games)
+    };
+    for id in games {
+        if let Some(wv) = app.get_webview(&format!("tab-{id}")) {
+            let _ = wv.eval(format!("window.__respawnAwake && window.__respawnAwake({awake})"));
+        }
+    }
+    sync_soon(app);
 }
 
 /// For the button's tooltip: each game tab, and whether the game is still talking to its server.
@@ -510,7 +551,7 @@ pub fn awake_js(on: bool) -> String {
 
 #[cfg(windows)]
 mod browser {
-    use super::{Msg, NETWORK_SETTINGS};
+    use super::{network_settings, Msg};
     use crate::recorder::{self, AUTO_ATTACH};
     use std::cell::RefCell;
     use std::collections::HashMap;
@@ -522,8 +563,13 @@ mod browser {
     use webview2_com::{take_pwstr, DevToolsProtocolEventReceivedEventHandler};
     use windows_core::{Interface, HSTRING, PWSTR};
 
-    const EVENTS: &[&str] =
-        &["Target.attachedToTarget", "Network.requestWillBeSent", "Network.loadingFinished", "Network.loadingFailed"];
+    const EVENTS: &[&str] = &[
+        "Target.attachedToTarget",
+        "Network.requestWillBeSent",
+        "Network.loadingFinished",
+        "Network.loadingFailed",
+        "Network.webSocketFrameReceived",
+    ];
 
     type Listening = Vec<(ICoreWebView2DevToolsProtocolEventReceiver, i64)>;
     thread_local! {
@@ -563,7 +609,7 @@ mod browser {
     }
 
     pub fn enable(wv: &Webview) {
-        recorder::browser::call(wv, None, "Network.enable", NETWORK_SETTINGS.into(), None);
+        recorder::browser::call(wv, None, "Network.enable", network_settings().into(), None);
         recorder::browser::call(wv, None, "Target.setAutoAttach", AUTO_ATTACH.into(), None);
     }
 

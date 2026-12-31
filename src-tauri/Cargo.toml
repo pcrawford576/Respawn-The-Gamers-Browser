@@ -1,6 +1,6 @@
 [package]
 name = "respawn"
-version = "0.1.15"
+version = "0.1.16"
 description = "Respawn - The Gamers Browser"
 edition = "2021"
 
@@ -29,10 +29,12 @@ regex = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_DataExchange", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Threading", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography", "Win32_System_DataExchange", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Registry", "Win32_System_Threading", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
 # Same versions Tauri uses internally, for direct WebView2 settings (wv2.rs).
 webview2-com = "0.39"
 windows-core = "0.62"
+# Chat notifications (chat.rs): Windows' own notifications.
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
 
 [profile.release]
 # Keep the shipped binary small.
