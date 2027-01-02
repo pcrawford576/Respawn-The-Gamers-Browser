@@ -1,4 +1,4 @@
-// Attack Alert and chat notifications (attack.rs, chat.rs): a hidden page stops drawing, and the game does everything while it draws, so a game in a
+// Chat notifications (listen.rs, chat.rs): a hidden page stops drawing, and the game does everything while it draws, so a game in a
 // background tab would stop asking its server what's new. While the page is hidden this runs the game twice a second.
 // When the page is showing it changes nothing. Off: not installed at all.
 (() => {

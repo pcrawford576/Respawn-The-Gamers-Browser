@@ -2,12 +2,11 @@
 //! notification (clan, account, message), Respawn's taskbar icon flashes, and so do the account's tab and its clan in
 //! the tab strip until you go to that tab. Clicking the notification takes you there.
 //!
-//! - It reads what the game's chat server (Sendbird) tells the game, along with Attack Alert (attack.rs does the
-//!   listening). Nothing is sent, and nothing is marked as read. Messages aren't saved or sent anywhere by Respawn.
+//! - It reads what the game's chat server (Sendbird) tells the game (listen.rs does the listening). Nothing is sent, and nothing is marked as read. Messages aren't saved or sent anywhere by Respawn.
 //! - Only private messages: clan, realm and group rooms are "super" channels, private ones aren't.
 //! - Not for the tab you're looking at: there the game shows the message itself.
 
-use crate::{attack, settings, Browser};
+use crate::{listen, settings, Browser};
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -111,10 +110,10 @@ fn first_time(note: &Note) -> bool {
 
 /// A private message came in on this tab. Off the main thread.
 pub fn arrived(app: &AppHandle, tab: u32, note: Note) {
-    if !on(app) || (attack::active_tab(app) == Some(tab) && in_front(app)) {
+    if !on(app) || (listen::active_tab(app) == Some(tab) && in_front(app)) {
         return;
     }
-    let account = attack::tab_name(app, tab);
+    let account = listen::tab_name(app, tab);
     let clan = {
         let st = app.state::<Mutex<Browser>>();
         let mut b = st.lock().unwrap();

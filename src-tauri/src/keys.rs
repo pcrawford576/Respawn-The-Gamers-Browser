@@ -6,7 +6,7 @@
 //! hotkeys so they also work while a desktop game has focus. The march helper's
 //! key is one too, but only while its panel is open (march.rs).
 
-use crate::{add_tab, autoclick, cycle_tab, do_close_tab, emit_state, perf, relayout, Browser};
+use crate::{add_tab, autoclick, cycle_clan, cycle_tab, do_close_tab, emit_state, perf, relayout, Browser};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
@@ -14,8 +14,10 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 /// (action, default keys). Labels live in the Settings screen.
 pub const ACTIONS: &[(&str, &str)] = &[
-    ("prev_tab", "Q"),
-    ("next_tab", "W"),
+    ("prev_tab", "Left"),
+    ("next_tab", "Right"),
+    ("prev_clan", "Up"),
+    ("next_clan", "Down"),
     ("fullscreen", "F12"),
     ("game_mode", "Ctrl+Shift+G"),
     ("capture", "Ctrl+Shift+X"),
@@ -48,6 +50,21 @@ pub fn complete(map: &mut BTreeMap<String, String>) {
         }
     }
     map.retain(|a, _| ACTIONS.iter().any(|(x, _)| x == a));
+}
+
+/// Bump when a default key changes, so saved settings can follow (see `upgrade`).
+pub const KEYS_REV: u32 = 1;
+
+/// One-time move of saved shortcuts to new defaults: if you still had the old Q / W for
+/// previous / next tab, they become ← / →. Keys you changed yourself are left alone.
+pub fn upgrade(map: &mut BTreeMap<String, String>, rev: &mut u32) {
+    if *rev < 1 {
+        if map.get("prev_tab").map(String::as_str) == Some("Q") && map.get("next_tab").map(String::as_str) == Some("W") {
+            map.insert("prev_tab".into(), "Left".into());
+            map.insert("next_tab".into(), "Right".into());
+        }
+    }
+    *rev = KEYS_REV;
 }
 
 pub fn is_action(a: &str) -> bool {
@@ -160,6 +177,8 @@ pub fn run_action(app: &AppHandle, action: &str) {
     match action {
         "prev_tab" => cycle_tab(app, -1),
         "next_tab" => cycle_tab(app, 1),
+        "prev_clan" => cycle_clan(app, -1),
+        "next_clan" => cycle_clan(app, 1),
         "fullscreen" => toggle_fullscreen(app),
         "game_mode" => {
             let on = !app.state::<Mutex<Browser>>().lock().unwrap().game_mode;

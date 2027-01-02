@@ -111,6 +111,7 @@
         const row = (keys, what) => (keys ? `<tr><td>${K(keys)}</td><td>${what}</td></tr>` : '');
         return `<table class="tour-keys">
           ${row(k.prev_tab && k.next_tab ? `${k.prev_tab}</kbd> / <kbd>${k.next_tab}` : '', 'Previous / next tab — works inside pages and games, and in full screen')}
+          ${row(k.prev_clan && k.next_clan ? `${k.prev_clan}</kbd> / <kbd>${k.next_clan}` : '', 'Previous / next clan — opens the account you were last on there')}
           ${row(k.fullscreen, 'Full-screen game view on / off')}
           ${row(k.game_mode, 'Game Mode (works in any program)')}
           ${row(k.capture, 'Screen capture & markup')}

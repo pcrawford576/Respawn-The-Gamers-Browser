@@ -2,8 +2,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod adblock;
-mod attack;
-mod attack_data;
 mod autoclick;
 mod capture;
 mod chat;
@@ -11,6 +9,7 @@ mod clancorner;
 mod discord;
 mod history;
 mod keys;
+mod listen;
 mod march;
 mod marchtip;
 mod perf;
@@ -533,10 +532,50 @@ fn cycle_tab(app: &AppHandle, step: i32) {
         shown[(i + step).rem_euclid(n) as usize]
     };
     do_activate_tab(app, next);
-    // Give the new tab keyboard focus so the next Q/W press reaches it.
+    // Give the new tab keyboard focus so the next key press reaches it.
     if let Some(wv) = app.get_webview(&format!("tab-{next}")) {
         let _ = wv.set_focus();
     }
+}
+
+/// Up / Down: go to the previous / next clan (in the clan picker's order), on the account you
+/// were last on there. Clans with nothing open still count if they have saved accounts.
+fn cycle_clan(app: &AppHandle, step: i32) {
+    let target = {
+        let st = app.state::<Mutex<Browser>>();
+        let b = st.lock().unwrap();
+        let clans: Vec<i64> = settings::group_order(&b.settings)
+            .into_iter()
+            .filter(|id| clan_go_target(&b.tabs, &b.settings, *id).is_some())
+            .collect();
+        let current = b.active.and_then(|a| b.tabs.iter().find(|t| t.id == a)).map(|t| settings::tab_group(&b.settings, t.account));
+        let n = clans.len() as i32;
+        let i = current.and_then(|c| clans.iter().position(|id| *id == c));
+        // Already in the only clan there is: nothing to do.
+        if n == 0 || (n == 1 && i.is_some()) {
+            return;
+        }
+        let next = match i {
+            Some(i) => clans[(i as i32 + step).rem_euclid(n) as usize],
+            None if step > 0 => clans[0],
+            None => clans[(n - 1) as usize],
+        };
+        clan_go_target(&b.tabs, &b.settings, next).map(|(t, _)| t)
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        match target {
+            Some(ClanGo::Tab(id)) => {
+                do_activate_tab(&app, id);
+                // Keyboard focus on the new tab, so the next arrow press reaches it.
+                if let Some(wv) = app.get_webview(&format!("tab-{id}")) {
+                    let _ = wv.set_focus();
+                }
+            }
+            Some(ClanGo::Account(slot)) => open_account(&app, slot),
+            None => {}
+        }
+    });
 }
 
 enum Bridge {
@@ -574,12 +613,12 @@ fn spawn_tab_webview(app: &AppHandle, id: u32, url: &str) {
         Ok(u) if !is_newtab(url) => WebviewUrl::External(u),
         _ => WebviewUrl::App("newtab.html".into()),
     };
-    attack::new_page(app, id);
+    listen::new_page(app, id);
     let (account, binds, awake) = {
         let st = app.state::<Mutex<Browser>>();
         let b = st.lock().unwrap();
         let account = b.tabs.iter().find(|t| t.id == id).map(|t| t.account).unwrap_or(0);
-        (account, b.settings.keybinds.clone(), attack::awake(&b.settings))
+        (account, b.settings.keybinds.clone(), b.settings.chat_alerts)
     };
     let (a1, a2, a3, a4) = (app.clone(), app.clone(), app.clone(), app.clone());
 
@@ -588,8 +627,8 @@ fn spawn_tab_webview(app: &AppHandle, id: u32, url: &str) {
         .initialization_script(LINK_MENU_JS)
         .initialization_script(GAME_RECOVER_JS)
         .initialization_script(keys::FS_BADGE_JS)
-        // Attack Alert and chat notifications: the game keeps going in background tabs (the game may be in a frame).
-        .initialization_script_for_all_frames(attack::awake_js(awake))
+        // Chat notifications: the game keeps going in background tabs (the game may be in a frame).
+        .initialization_script_for_all_frames(listen::awake_js(awake))
         // Discord: chat-only view + translator (does nothing on other sites).
         .initialization_script(discord::script("tab"));
     // Your keyboard shortcuts work inside pages and games too.
@@ -632,7 +671,7 @@ fn spawn_tab_webview(app: &AppHandle, id: u32, url: &str) {
                 t.loading = loading;
             });
             if loading {
-                attack::loading(&a2, id);
+                listen::loading(&a2);
             } else {
                 keys::push_fs_badge(&a2);
             }
@@ -1323,7 +1362,7 @@ async fn save_settings(app: AppHandle, webview: Webview, settings: Settings) -> 
     }
     app.state::<Mutex<Browser>>().lock().unwrap().settings = settings;
     emit_state(&app);
-    attack::settings_changed(&app);
+    listen::settings_changed(&app);
     discord::refresh_pages(&app);
     keys::apply(&app);
     Ok(())
@@ -2084,9 +2123,7 @@ fn main() {
             recorder::rec_stop,
             recorder::rec_reload,
             recorder::rec_open_folder,
-            recorder::rec_close,
-            attack::toggle_attack_alert,
-            attack::attack_status
+            recorder::rec_close
         ])
         .on_menu_event(|app, event| {
             handle_tab_menu(app, event.id().as_ref());

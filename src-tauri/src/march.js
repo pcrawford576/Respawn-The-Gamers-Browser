@@ -95,6 +95,10 @@
   // What the game picked up with the last paste of a march: the first troop's count again. The next march on this
   // account starts without the extra paste if its first count is the same.
   let primed = null;   // { slot, text }
+  // Ctrl+Z over the game (or here) goes back to how it was before the last step: { now, held, primed, ticks, clicked }.
+  // That is one paste again when the game missed the paste. When it did take it, it already holds the next count, so
+  // undoing the same troop a second time starts with the extra paste instead.
+  let log = [], undone = false, tried = null, pasted = false;
   let key = 'F9';   // the "copy next" key, for the messages (Respawn says which)
   let profiles = [], only = false, arrange = false, showHidden = false, ui = null, plan = null, loading = false;
   const acct = () => {
@@ -216,6 +220,9 @@
     // The last count was up but not pasted yet, so the game didn't pick up the first one again.
     if (mem.auto && now) primed = null;
     now = held = asked = null;
+    log = [];
+    tried = null;
+    undone = pasted = false;
     tip();
   };
 
@@ -410,6 +417,14 @@
     const waiting = mem.behind && mine.find((r) => r.key === held);
     const next = arrange ? null : waiting || nextAfter(now);
 
+    // For Ctrl+Z: how it is before this step.
+    const remember = (clicked) => {
+      log.push({ now, held, primed, clicked, ticks: Object.assign({}, ticks) });
+      if (log.length > 200) log.shift();
+      undone = pasted = false;
+    };
+    ui.remember = remember;
+
     // A count is on the clipboard: tick it off and point to the next one.
     const copied = (r) => {
       ticks[r.key] = r.count;
@@ -442,27 +457,75 @@
       draw(null, rowOf(r));
     };
     // Back one: the troop above the one on the label (or the last one, when all are done) starts over.
-    ui.goBack = async () => {
-      if (asked || arrange) return;
+    // The troop before the one you're on, and what makes it the one to enter again.
+    const before = () => {
       const at = mine.findIndex((r) => r.key === (now || held));
       const to = at >= 0 ? Math.max(0, at - 1) : mine.map(isDone).lastIndexOf(true);
-      if (to < 0) { say('Nothing to go back to yet.'); return; }
-      const r = mine[to];
+      if (to < 0) return null;
+      return { r: mine[to], go: () => {
+        for (let i = to; i <= Math.max(at, to); i++) delete ticks[mine[i].key];
+        if (mem.behind) getReady(mine[to]); else copied(mine[to]);
+      } };
+    };
+    ui.goBack = async () => {
+      if (asked || arrange) return;
+      const back = before();
+      if (!back) { say('Nothing to go back to yet.'); return; }
+      const { r } = back;
       if (!(await copy(clip(r)))) { say(`Couldn't copy. Type ${r.count} for ${r.name}.`); return; }
-      for (let i = to; i <= Math.max(at, to); i++) delete ticks[mine[i].key];
-      if (mem.behind) getReady(r); else copied(r);
+      remember(true);
+      back.go();
       tip(r);
     };
-    /** What the "copy next" key does now: { n: to the clipboard, r: the troop on the label, ready, ok: once copied }. */
+    // What Ctrl+Z does now: like ui.next, what to copy and what happens then. A text = nothing to copy.
+    ui.undo = () => {
+      if (arrange) return 'Turn off Arrange first.';
+      const again = (r, then) => ({ n: clip(r), r, ready: mem.behind, ok: () => { then(); undone = true; pasted = false; tried = null; } });
+      // Ctrl+Z again without pasting: one troop further back.
+      if (undone && !pasted) {
+        const back = before();
+        return back ? again(back.r, back.go) : 'Nothing to undo.';
+      }
+      // With the copy key, you may have pasted without moving on yet: then it's the troop you're on.
+      const stay = pasted && !!(now || held);
+      const s = stay ? { now, held, primed, ticks: Object.assign({}, ticks) } : log[log.length - 1];
+      if (!s) return 'Nothing to undo.';
+      const r = mine.find((x) => x.key === (s.now || s.held));
+      const set = () => {
+        if (!stay) log.pop();
+        ({ now, held, primed } = s);
+        for (const x of Object.keys(ticks)) delete ticks[x];
+        Object.assign(ticks, s.ticks);
+        pasted = false;
+        save();
+      };
+      if (!r) {
+        set();
+        undone = false;
+        tip();
+        draw();
+        return 'Undone.';
+      }
+      if (mem.behind && tried === r.key) return again(r, () => { set(); getReady(r); });
+      const ahead = mem.behind && s.now ? mine.find((x) => x.key === s.held) || mine[0] : r;
+      return { n: clip(ahead), r, ready: mem.behind && !s.now, ok: () => {
+        set();
+        undone = true;
+        tried = s.clicked ? null : r.key;
+        say(s.now || !mem.behind ? `Back to ${r.name}${turn(r)}: paste ${fmt(r.count)} again.` + (mem.behind ? ' If the number comes out wrong, press Ctrl+Z once more.' : '')
+          : `Back to getting ready: paste once in the box for ${r.name}.`);
+        draw(null, rowOf(r));
+      } };
+    };
     ui.next = () => {
       if (arrange) return null;
-      if (!mem.behind) return next ? { n: clip(next), r: next, ok: () => copied(next) } : {};
+      if (!mem.behind) return next ? { n: clip(next), r: next, ok: () => { remember(); copied(next); } } : {};
       if (!next) return {};
       const loaded = primed && primed.slot === slot && primed.text === clip(next);
-      if (!waiting && !loaded) return { n: clip(next), r: next, ready: true, ok: () => getReady(next) };
+      if (!waiting && !loaded) return { n: clip(next), r: next, ready: true, ok: () => { remember(); getReady(next); } };
       const open = (r) => r !== next && !isDone(r);
       const after = mine.slice(mine.indexOf(next) + 1).find(open) || mine.find(open);
-      return { n: clip(after || mine[0]), r: next, ok: () => enter(next, after) };
+      return { n: clip(after || mine[0]), r: next, ok: () => { remember(); enter(next, after); } };
     };
 
     for (const [key, , cost] of LIMITS) {
@@ -502,6 +565,7 @@
         main.onclick = async () => {
           if (!(await copy(clip(r)))) { say(`Couldn't copy. Type ${r.count} for ${r.name}.`); return; }
           const step = steps.find((x) => !isDone(x)) || steps[0] || r;
+          remember(true);
           if (mem.behind) getReady(step); else copied(step);
           tip(step);
         };
@@ -672,7 +736,7 @@
     } });
     ui.digitsLine = el('div', { className: 'line' }, ui.digits, el('label', { htmlFor: 'digits', textContent: 'Rearrange digits for the training box',
       title: 'The training box mixes up pasted digits, so they are copied in an order that comes out right there (and looks wrong in Notepad). Turn this off if the game stops doing that.' }));
-    ui.back = el('button', { textContent: '◀ Back one', title: 'Go back to the troop before this one and copy its count again', onclick: () => ui.goBack && ui.goBack() });
+    ui.back = el('button', { textContent: '◀ Back one', title: 'Go back to the troop before this one and copy its count again. Ctrl+Z over the game undoes the last step.', onclick: () => ui.goBack && ui.goBack() });
     ui.auto = el('input', { type: 'checkbox', id: 'auto', checked: !!mem.auto, onchange: () => {
       mem.auto = ui.auto.checked;
       restart();
@@ -723,17 +787,51 @@
     const next = ui.next();
     if (!next) { say('Turn off Arrange first.'); return; }
     if (!next.r) { say(mem.tab === 'train' ? 'Every count is done. Press Clear ticks to start again.' : 'Every count is done. Press March entered or Clear ticks.'); return; }
-    const mine = asked = next;
-    setTimeout(() => { if (asked === mine) asked = null; }, 1500);
-    location.href = `https://respawn.invalid/march-copy?n=${next.n}&t=${encodeURIComponent(next.r.name)}&c=${next.r.count}${next.ready ? readyMark() : extra(next.r)}`;
+    ask(next);
+  };
+  const ask = (what) => {
+    asked = what;
+    setTimeout(() => { if (asked === what) asked = null; }, 1500);
+    location.href = `https://respawn.invalid/march-copy?n=${what.n}&t=${encodeURIComponent(what.r.name)}&c=${what.r.count}${what.ready ? readyMark() : extra(what.r)}`;
   };
   // Respawn: you pressed Ctrl+V over the game (marchtip.rs).
   window.__respawnMarchPasted = () => {
-    if (!mem.auto || asked || !ui || ui.body.hidden || arrange || !(now || held)) return;
+    if (asked || !ui || ui.body.hidden || arrange || !(now || held)) return;
+    if (!mem.auto) { pasted = true; return; }
     const next = ui.next();
-    if (next && !next.r) { now = held = null; tip(); say('Every count is done.'); draw(); return; }
+    if (next && !next.r) {
+      ui.remember();
+      now = held = null;
+      location.href = 'https://respawn.invalid/march-tip?undo=1';   // no label, but Ctrl+Z still works for a while
+      say('Every count is done.');
+      draw();
+      return;
+    }
     window.__respawnMarchNext();
   };
+  // Respawn: you pressed Ctrl+Z over the game (marchtip.rs).
+  // One press of Ctrl+Z is one step back. The same press can reach here twice (the panel's own key listener, and
+  // Respawn noticing it over the game a moment later), and the second used to wait for the first copy and then go back
+  // another troop, to "get ready" (the extra paste). So a second signal within 400 ms is the same press.
+  let lastUndo = 0;
+  window.__respawnMarchUndo = (tries = 0, from = 'game') => {
+    if (!ui || ui.body.hidden) return;
+    if (tries === 0) {
+      const t = Date.now();
+      // Shown in the debug build's developer tools (Help → Debug), to see where a Ctrl+Z came from.
+      console.debug(`[Battle Center] Ctrl+Z from the ${from}` + (t - lastUndo < 400 ? ' (same press, ignored)' : ''));
+      if (t - lastUndo < 400) return;
+      lastUndo = t;
+    }
+    if (asked) { if (tries < 10) setTimeout(() => window.__respawnMarchUndo(tries + 1, from), 60); return; }
+    const back = ui.undo();
+    if (typeof back === 'string') say(back); else ask(back);
+  };
+  addEventListener('keydown', (e) => {
+    if (!e.ctrlKey || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z' || e.target.matches?.('input[type=text]')) return;
+    e.preventDefault();
+    if (!e.repeat) window.__respawnMarchUndo(0, 'panel');
+  });
   window.__respawnMarchCopied = (ok) => {
     const a = asked;
     asked = null;

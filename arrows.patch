@@ -1,0 +1,221 @@
+From 800167a24c9a225bd7c157fe5fa599271e1b7fdb Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 21:11:04 -0600
+Subject: [PATCH] Arrow keys: Left/Right switch accounts by default, Up/Down
+ switch clans
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_013RPJuT63x654L6ktDg9byp
+---
+ src-tauri/src/keys.rs     | 25 ++++++++++++++++++++---
+ src-tauri/src/main.rs     | 42 ++++++++++++++++++++++++++++++++++++++-
+ src-tauri/src/settings.rs |  6 ++++++
+ ui/app.js                 |  5 ++++-
+ ui/changelog.md           |  2 ++
+ ui/tour.js                |  1 +
+ 6 files changed, 76 insertions(+), 5 deletions(-)
+
+diff --git a/src-tauri/src/keys.rs b/src-tauri/src/keys.rs
+index f8c9afd..4d8a3a7 100644
+--- a/src-tauri/src/keys.rs
++++ b/src-tauri/src/keys.rs
+@@ -6,7 +6,7 @@
+ //! hotkeys so they also work while a desktop game has focus. The march helper's
+ //! key is one too, but only while its panel is open (march.rs).
+ 
+-use crate::{add_tab, autoclick, cycle_tab, do_close_tab, emit_state, perf, relayout, Browser};
++use crate::{add_tab, autoclick, cycle_clan, cycle_tab, do_close_tab, emit_state, perf, relayout, Browser};
+ use std::collections::BTreeMap;
+ use std::sync::Mutex;
+ use tauri::{AppHandle, Emitter, Manager};
+@@ -14,8 +14,10 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
+ 
+ /// (action, default keys). Labels live in the Settings screen.
+ pub const ACTIONS: &[(&str, &str)] = &[
+-    ("prev_tab", "Q"),
+-    ("next_tab", "W"),
++    ("prev_tab", "Left"),
++    ("next_tab", "Right"),
++    ("prev_clan", "Up"),
++    ("next_clan", "Down"),
+     ("fullscreen", "F12"),
+     ("game_mode", "Ctrl+Shift+G"),
+     ("capture", "Ctrl+Shift+X"),
+@@ -50,6 +52,21 @@ pub fn complete(map: &mut BTreeMap<String, String>) {
+     map.retain(|a, _| ACTIONS.iter().any(|(x, _)| x == a));
+ }
+ 
++/// Bump when a default key changes, so saved settings can follow (see `upgrade`).
++pub const KEYS_REV: u32 = 1;
++
++/// One-time move of saved shortcuts to new defaults: if you still had the old Q / W for
++/// previous / next tab, they become ← / →. Keys you changed yourself are left alone.
++pub fn upgrade(map: &mut BTreeMap<String, String>, rev: &mut u32) {
++    if *rev < 1 {
++        if map.get("prev_tab").map(String::as_str) == Some("Q") && map.get("next_tab").map(String::as_str) == Some("W") {
++            map.insert("prev_tab".into(), "Left".into());
++            map.insert("next_tab".into(), "Right".into());
++        }
++    }
++    *rev = KEYS_REV;
++}
++
+ pub fn is_action(a: &str) -> bool {
+     ACTIONS.iter().any(|(x, _)| *x == a)
+ }
+@@ -160,6 +177,8 @@ pub fn run_action(app: &AppHandle, action: &str) {
+     match action {
+         "prev_tab" => cycle_tab(app, -1),
+         "next_tab" => cycle_tab(app, 1),
++        "prev_clan" => cycle_clan(app, -1),
++        "next_clan" => cycle_clan(app, 1),
+         "fullscreen" => toggle_fullscreen(app),
+         "game_mode" => {
+             let on = !app.state::<Mutex<Browser>>().lock().unwrap().game_mode;
+diff --git a/src-tauri/src/main.rs b/src-tauri/src/main.rs
+index 48f6821..239e90f 100644
+--- a/src-tauri/src/main.rs
++++ b/src-tauri/src/main.rs
+@@ -533,12 +533,52 @@ fn cycle_tab(app: &AppHandle, step: i32) {
+         shown[(i + step).rem_euclid(n) as usize]
+     };
+     do_activate_tab(app, next);
+-    // Give the new tab keyboard focus so the next Q/W press reaches it.
++    // Give the new tab keyboard focus so the next key press reaches it.
+     if let Some(wv) = app.get_webview(&format!("tab-{next}")) {
+         let _ = wv.set_focus();
+     }
+ }
+ 
++/// Up / Down: go to the previous / next clan (in the clan picker's order), on the account you
++/// were last on there. Clans with nothing open still count if they have saved accounts.
++fn cycle_clan(app: &AppHandle, step: i32) {
++    let target = {
++        let st = app.state::<Mutex<Browser>>();
++        let b = st.lock().unwrap();
++        let clans: Vec<i64> = settings::group_order(&b.settings)
++            .into_iter()
++            .filter(|id| clan_go_target(&b.tabs, &b.settings, *id).is_some())
++            .collect();
++        let current = b.active.and_then(|a| b.tabs.iter().find(|t| t.id == a)).map(|t| settings::tab_group(&b.settings, t.account));
++        let n = clans.len() as i32;
++        let i = current.and_then(|c| clans.iter().position(|id| *id == c));
++        // Already in the only clan there is: nothing to do.
++        if n == 0 || (n == 1 && i.is_some()) {
++            return;
++        }
++        let next = match i {
++            Some(i) => clans[(i as i32 + step).rem_euclid(n) as usize],
++            None if step > 0 => clans[0],
++            None => clans[(n - 1) as usize],
++        };
++        clan_go_target(&b.tabs, &b.settings, next).map(|(t, _)| t)
++    };
++    let app = app.clone();
++    tauri::async_runtime::spawn(async move {
++        match target {
++            Some(ClanGo::Tab(id)) => {
++                do_activate_tab(&app, id);
++                // Keyboard focus on the new tab, so the next arrow press reaches it.
++                if let Some(wv) = app.get_webview(&format!("tab-{id}")) {
++                    let _ = wv.set_focus();
++                }
++            }
++            Some(ClanGo::Account(slot)) => open_account(&app, slot),
++            None => {}
++        }
++    });
++}
++
+ enum Bridge {
+     Open(String),
+     Search(String),
+diff --git a/src-tauri/src/settings.rs b/src-tauri/src/settings.rs
+index 76bc26e..bea4693 100644
+--- a/src-tauri/src/settings.rs
++++ b/src-tauri/src/settings.rs
+@@ -69,6 +69,10 @@ pub struct Settings {
+     pub auto_translate: bool,
+     /// Keyboard shortcuts: action -> keys (e.g. "next_tab" -> "W").
+     pub keybinds: std::collections::BTreeMap<String, String>,
++    /// Which round of default-key changes the saved shortcuts have had (keys::upgrade).
++    /// Missing in older settings files, so it reads as 0 there.
++    #[serde(default)]
++    pub keys_rev: u32,
+     /// Last version whose "What's new" notes you've seen.
+     pub last_seen_version: String,
+     /// Auto clicker: milliseconds between left clicks.
+@@ -118,6 +122,7 @@ impl Default for Settings {
+             reply_lang: "DE".into(),
+             auto_translate: true,
+             keybinds: crate::keys::defaults(),
++            keys_rev: crate::keys::KEYS_REV,
+             last_seen_version: String::new(),
+             autoclick_ms: 100,
+             clan_corner_url: crate::clancorner::DEFAULT_SITE.into(),
+@@ -142,6 +147,7 @@ pub fn load(app: &AppHandle) -> Settings {
+         .and_then(|p| std::fs::read_to_string(p).ok())
+         .and_then(|s| serde_json::from_str(&s).ok())
+         .unwrap_or_default();
++    crate::keys::upgrade(&mut s.keybinds, &mut s.keys_rev);
+     crate::keys::complete(&mut s.keybinds);
+     s
+ }
+diff --git a/ui/app.js b/ui/app.js
+index 4bcc0ad..9dc0682 100644
+--- a/ui/app.js
++++ b/ui/app.js
+@@ -300,6 +300,8 @@ $('#autoclick-pill').addEventListener('click', () => { if (state?.autoclick) inv
+ const KEY_ACTIONS = [
+   ['prev_tab', 'Previous tab'],
+   ['next_tab', 'Next tab'],
++  ['prev_clan', 'Previous clan', 'opens the account you were last on there'],
++  ['next_clan', 'Next clan', 'opens the account you were last on there'],
+   ['fullscreen', 'Full-screen game view'],
+   ['game_mode', 'Game Mode', 'works in any program'],
+   ['capture', 'Screen capture & markup'],
+@@ -369,6 +371,7 @@ function renderKeyHints() {
+   const k = keybinds();
+   const parts = [];
+   if (k.prev_tab || k.next_tab) parts.push(`${[k.prev_tab, k.next_tab].filter(Boolean).join('/')} switch tabs`);
++  if (k.prev_clan || k.next_clan) parts.push(`${[k.prev_clan, k.next_clan].filter(Boolean).join('/')} switch clans`);
+   if (k.fullscreen) parts.push(`${k.fullscreen} full screen`);
+   if (k.game_mode) parts.push(`${k.game_mode} game mode`);
+   if (k.capture) parts.push(`${k.capture} capture`);
+@@ -425,7 +428,7 @@ document.addEventListener('keydown', (e) => {
+   renderKeybinds();
+ }, true);
+ $('#kb-reset').addEventListener('click', () => {
+-  kbDraft = { prev_tab: 'Q', next_tab: 'W', fullscreen: 'F12', game_mode: 'Ctrl+Shift+G', capture: 'Ctrl+Shift+X',
++  kbDraft = { prev_tab: 'Left', next_tab: 'Right', prev_clan: 'Up', next_clan: 'Down', fullscreen: 'F12', game_mode: 'Ctrl+Shift+G', capture: 'Ctrl+Shift+X',
+     new_tab: 'Ctrl+T', close_tab: 'Ctrl+W', reload: 'Ctrl+R', address: 'Ctrl+L', autoclick: 'F11', march_next: 'F9' };
+   kbListening = null;
+   $('#kb-msg').textContent = 'Defaults restored — click Save to keep them.';
+diff --git a/ui/changelog.md b/ui/changelog.md
+index 90f829c..1121bad 100644
+--- a/ui/changelog.md
++++ b/ui/changelog.md
+@@ -4,6 +4,8 @@ Write notes for the next build under "Unreleased" (one "- " line per change).
+ release.ps1 turns them into the new version's notes when you build.
+ 
+ ## Unreleased
++- Keyboard: ← / → now switch accounts (tabs) by default, in place of Q / W. If you still had Q / W, they change to ← / → for you; keys you set yourself stay as they are.
++- Keyboard: ↑ / ↓ switch clans, in the clan picker's order. Each clan opens on the account you were last on there (opening it if it's closed). Change either in Settings → Keyboard shortcuts.
+ 
+ ## 0.1.16 - 2026-12-30
+ - Total Battle chat notifications: when one of your accounts gets a private message, Windows shows a notification with the clan, account and message. Respawn's taskbar icon flashes, and so do the account's tab and its clan, until you go there. Click the notification to go straight to the account. Turn it off in Settings → Total Battle chat.
+diff --git a/ui/tour.js b/ui/tour.js
+index 36f48f1..5859ff5 100644
+--- a/ui/tour.js
++++ b/ui/tour.js
+@@ -111,6 +111,7 @@
+         const row = (keys, what) => (keys ? `<tr><td>${K(keys)}</td><td>${what}</td></tr>` : '');
+         return `<table class="tour-keys">
+           ${row(k.prev_tab && k.next_tab ? `${k.prev_tab}</kbd> / <kbd>${k.next_tab}` : '', 'Previous / next tab — works inside pages and games, and in full screen')}
++          ${row(k.prev_clan && k.next_clan ? `${k.prev_clan}</kbd> / <kbd>${k.next_clan}` : '', 'Previous / next clan — opens the account you were last on there')}
+           ${row(k.fullscreen, 'Full-screen game view on / off')}
+           ${row(k.game_mode, 'Game Mode (works in any program)')}
+           ${row(k.capture, 'Screen capture & markup')}
+-- 
+2.43.0
+

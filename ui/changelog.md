@@ -5,6 +5,13 @@ release.ps1 turns them into the new version's notes when you build.
 
 ## Unreleased
 
+## 0.1.18 - 2027-01-01
+- Keyboard: ← / → now switch accounts (tabs) by default, in place of Q / W. If you still had Q / W, they change to ← / → for you; keys you set yourself stay as they are.
+- Keyboard: ↑ / ↓ switch clans, in the clan picker's order. Each clan opens on the account you were last on there (opening it if it's closed). Change either in Settings → Keyboard shortcuts.
+
+## 0.1.17 - 2027-01-01
+- Various changes
+
 ## 0.1.16 - 2026-12-30
 - Total Battle chat notifications: when one of your accounts gets a private message, Windows shows a notification with the clan, account and message. Respawn's taskbar icon flashes, and so do the account's tab and its clan, until you go there. Click the notification to go straight to the account. Turn it off in Settings → Total Battle chat.
 

@@ -143,12 +143,25 @@ pub fn pasted(app: &AppHandle) {
     });
 }
 
+/// You pressed Ctrl+Z over the game: the panel goes back a step. It waits a little longer than `pasted`, so a paste just
+/// before it has been handled.
+pub fn undone(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        if let (true, Some(wv)) = (panel_open(&app) && clancorner::has_march(), app.get_webview("side-cc-march")) {
+            let _ = wv.eval("window.__respawnMarchUndo && window.__respawnMarchUndo()");
+        }
+    });
+}
+
 /// Signals from the panel:
 /// - march-copy?n=312&t=Wind Lord VII puts the count on the clipboard and tells the panel. (The panel can't do it itself
 ///   then, because the game has the keyboard.) Only ever a whole number.
 ///   The label shows c instead of n: the game pastes one behind, so the clipboard can be a troop ahead (march.js).
 ///   With ready=1 it asks for the one extra paste that gets that going (ready=2: the paste itself moves on).
-/// - march-tip?n=…&t=… only shows the label above the mouse (you clicked a troop in the panel); without t it goes away.
+/// - march-tip?n=…&t=… only shows the label above the mouse (you clicked a troop in the panel); without t it goes away
+///   (undo=1: every count is done, but Ctrl+Z is still noticed for a minute).
 pub fn catch_copy(app: &AppHandle, u: &Url) -> bool {
     if u.host_str() != Some(BRIDGE_HOST) || !matches!(u.path(), "/march-copy" | "/march-tip") {
         return false;
@@ -166,7 +179,9 @@ pub fn catch_copy(app: &AppHandle, u: &Url) -> bool {
         format!("{count} {}", get("x").chars().take(20).collect::<String>()).trim_end().to_string()
     };
     if u.path() == "/march-tip" {
-        if name.is_empty() {
+        if name.is_empty() && get("undo") == "1" {
+            marchtip::finish();
+        } else if name.is_empty() {
             marchtip::hide();
         } else {
             let app = app.clone();

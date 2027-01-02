@@ -18,7 +18,6 @@ function render() {
   if (!state) return;
   document.body.classList.toggle('game', state.game_mode);
   $('#autoclick-pill').hidden = !state.autoclick;
-  $('#attack-btn').classList.toggle('active', !!state.settings?.attack_alert);
   $('#shield').classList.toggle('on', state.adblock_active);
   $('#shield').title = state.adblock_active ? 'Ad & tracker blocking: on' : 'Ad & tracker blocking: off';
 
@@ -300,6 +299,8 @@ $('#autoclick-pill').addEventListener('click', () => { if (state?.autoclick) inv
 const KEY_ACTIONS = [
   ['prev_tab', 'Previous tab'],
   ['next_tab', 'Next tab'],
+  ['prev_clan', 'Previous clan', 'opens the account you were last on there'],
+  ['next_clan', 'Next clan', 'opens the account you were last on there'],
   ['fullscreen', 'Full-screen game view'],
   ['game_mode', 'Game Mode', 'works in any program'],
   ['capture', 'Screen capture & markup'],
@@ -369,6 +370,7 @@ function renderKeyHints() {
   const k = keybinds();
   const parts = [];
   if (k.prev_tab || k.next_tab) parts.push(`${[k.prev_tab, k.next_tab].filter(Boolean).join('/')} switch tabs`);
+  if (k.prev_clan || k.next_clan) parts.push(`${[k.prev_clan, k.next_clan].filter(Boolean).join('/')} switch clans`);
   if (k.fullscreen) parts.push(`${k.fullscreen} full screen`);
   if (k.game_mode) parts.push(`${k.game_mode} game mode`);
   if (k.capture) parts.push(`${k.capture} capture`);
@@ -425,7 +427,7 @@ document.addEventListener('keydown', (e) => {
   renderKeybinds();
 }, true);
 $('#kb-reset').addEventListener('click', () => {
-  kbDraft = { prev_tab: 'Q', next_tab: 'W', fullscreen: 'F12', game_mode: 'Ctrl+Shift+G', capture: 'Ctrl+Shift+X',
+  kbDraft = { prev_tab: 'Left', next_tab: 'Right', prev_clan: 'Up', next_clan: 'Down', fullscreen: 'F12', game_mode: 'Ctrl+Shift+G', capture: 'Ctrl+Shift+X',
     new_tab: 'Ctrl+T', close_tab: 'Ctrl+W', reload: 'Ctrl+R', address: 'Ctrl+L', autoclick: 'F11', march_next: 'F9' };
   kbListening = null;
   $('#kb-msg').textContent = 'Defaults restored — click Save to keep them.';
@@ -845,7 +847,7 @@ function renderCc(a) {
   if (mgr) renderMgr();
   const name = a.signedIn ? (a.gameName || a.username) : '';
   $('#rec-btn').hidden = !a.recorder;
-  $('#march-btn').hidden = $('#attack-btn').hidden = !a.march;
+  $('#march-btn').hidden = !a.march;
   const btn = $('#cc-btn');
   const av = $('#cc-avatar');
   btn.classList.toggle('signed-in', !!a.signedIn);
@@ -890,23 +892,6 @@ listen('recorder', (e) => {
   b.title = e.payload.recording ? 'Recording is on. Click to end it and close the Recording window'
     : e.payload.open ? 'Close the Recording window'
       : 'Open the Recording window: record the game\'s network and your clicks';
-});
-// Attack Alert (the two site admins): the button turns it on and off; it goes red while an attack is on its way.
-let attackTimer;
-$('#attack-btn').addEventListener('click', () => invoke('toggle_attack_alert').catch(() => {}));
-$('#attack-btn').addEventListener('mouseenter', async (e) => {
-  const lines = await invoke('attack_status').catch(() => []);
-  $('#attack-btn').title = state?.settings?.attack_alert
-    ? ['Attack Alert is on. Click to turn it off', ...(lines.length ? lines : ['No game tabs open'])].join('\n')
-    : 'Attack Alert is off. Click to turn it on: when somebody attacks you, Respawn goes to that account and opens the tree';
-});
-listen('attack', (e) => {
-  const { text, secs } = e.payload, b = $('#attack-btn');
-  toast(text, secs ? 9000 : 6000);
-  if (!secs) return;
-  b.classList.add('recording');   // red, pulsing
-  clearTimeout(attackTimer);
-  attackTimer = setTimeout(() => b.classList.remove('recording'), Math.min(secs, 3600) * 1000);
 });
 checkCc();
 // Catch a sign-out made on the website (or a new picture) when Respawn comes back to the front, at most every 5 minutes.

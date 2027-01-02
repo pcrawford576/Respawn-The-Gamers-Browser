@@ -69,6 +69,10 @@ pub struct Settings {
     pub auto_translate: bool,
     /// Keyboard shortcuts: action -> keys (e.g. "next_tab" -> "W").
     pub keybinds: std::collections::BTreeMap<String, String>,
+    /// Which round of default-key changes the saved shortcuts have had (keys::upgrade).
+    /// Missing in older settings files, so it reads as 0 there.
+    #[serde(default)]
+    pub keys_rev: u32,
     /// Last version whose "What's new" notes you've seen.
     pub last_seen_version: String,
     /// Auto clicker: milliseconds between left clicks.
@@ -87,8 +91,6 @@ pub struct Settings {
     pub clan_last_account: std::collections::BTreeMap<i64, u32>,
     /// Clan picker: each clan opens a submenu of its accounts (true), or clicking a clan just goes to it (false).
     pub clan_submenus: bool,
-    /// Attack Alert is on (attack.rs; only the accounts that have it can turn it on).
-    pub attack_alert: bool,
     /// Private messages in Total Battle: Windows notification, and the taskbar icon, tab and clan flash (chat.rs).
     pub chat_alerts: bool,
 }
@@ -118,6 +120,7 @@ impl Default for Settings {
             reply_lang: "DE".into(),
             auto_translate: true,
             keybinds: crate::keys::defaults(),
+            keys_rev: crate::keys::KEYS_REV,
             last_seen_version: String::new(),
             autoclick_ms: 100,
             clan_corner_url: crate::clancorner::DEFAULT_SITE.into(),
@@ -127,7 +130,6 @@ impl Default for Settings {
             tabs_all: false,
             clan_last_account: Default::default(),
             clan_submenus: true,
-            attack_alert: false,
             chat_alerts: true,
         }
     }
@@ -142,6 +144,7 @@ pub fn load(app: &AppHandle) -> Settings {
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
+    crate::keys::upgrade(&mut s.keybinds, &mut s.keys_rev);
     crate::keys::complete(&mut s.keybinds);
     s
 }

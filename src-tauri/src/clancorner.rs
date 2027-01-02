@@ -309,7 +309,6 @@ pub async fn refresh(app: &AppHandle) -> CcAccount {
         sync_saved_names(app, &acct);
     }
     *ACCOUNT.lock().unwrap() = Some(acct.clone());
-    crate::attack::sync_soon(app); // Attack Alert starts or stops with the account
     if !has_recorder() {
         crate::recorder::shut(app);
     }

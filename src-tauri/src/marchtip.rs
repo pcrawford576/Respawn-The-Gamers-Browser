@@ -4,10 +4,12 @@
 //! never takes the keyboard. It isn't part of the game's page, and nothing is sent to the game.
 //!
 //! While it shows, it also notices when you press Ctrl+V over the game, so the panel can copy the next count by itself
-//! (a tick box there). It only looks at those two keys; your own key press is what pastes.
+//! (a tick box there), and Ctrl+Z, so the panel can go back a step. It only looks at those keys; your own key press is
+//! what pastes.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
@@ -19,6 +21,8 @@ const AWAY: i32 = -32000;
 
 /// The troop and its count; None = no label.
 static TEXT: Mutex<Option<(String, String)>> = Mutex::new(None);
+/// After the last count there is no label, but Ctrl+Z still works until then.
+static UNDO_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 static FOLLOWING: AtomicBool = AtomicBool::new(false);
 /// One window at a time.
 static OPENING: Mutex<()> = Mutex::new(());
@@ -26,6 +30,7 @@ static OPENING: Mutex<()> = Mutex::new(());
 /// Shows this troop above the mouse, until the next one or `hide`.
 pub fn show(app: &AppHandle, name: String, count: String) {
     *TEXT.lock().unwrap() = Some((name, count));
+    *UNDO_UNTIL.lock().unwrap() = None;
     if app.get_webview_window(WINDOW).is_some() {
         write(app);
     } else if !open(app) {
@@ -48,7 +53,18 @@ pub fn prepare(app: &AppHandle) {
 }
 
 pub fn hide() {
+    *UNDO_UNTIL.lock().unwrap() = None;
     *TEXT.lock().unwrap() = None;
+}
+
+/// Every count is done: the label goes, Ctrl+Z is noticed a minute longer.
+pub fn finish() {
+    *UNDO_UNTIL.lock().unwrap() = Some(Instant::now() + Duration::from_secs(60));
+    *TEXT.lock().unwrap() = None;
+}
+
+fn undo_only() -> bool {
+    UNDO_UNTIL.lock().unwrap().is_some_and(|t| Instant::now() < t)
 }
 
 fn write(app: &AppHandle) {
@@ -106,7 +122,6 @@ fn open(app: &AppHandle) -> bool {
 
 /// Keeps the label above the mouse while there's something to show.
 fn follow(app: &AppHandle) {
-    use std::time::{Duration, Instant};
     let handles = || {
         let tip = app.get_webview_window(WINDOW)?;
         let main = app.get_window("main")?;
@@ -116,8 +131,12 @@ fn follow(app: &AppHandle) {
         let mut area = None;
         let mut looked: Option<Instant> = None;
         let mut last = (AWAY, AWAY);
-        let mut held = os::paste_keys(); // clears what was pressed before
-        while TEXT.lock().unwrap().is_some() {
+        let mut held = os::keys(); // clears what was pressed before
+        loop {
+            let label = TEXT.lock().unwrap().is_some();
+            if !label && !undo_only() {
+                break;
+            }
             // Where the game is: asked now and then, the mouse is asked for every time.
             if looked.is_none_or(|t| t.elapsed() > Duration::from_millis(250)) {
                 looked = Some(Instant::now());
@@ -127,10 +146,17 @@ fn follow(app: &AppHandle) {
                 let tab = app.state::<Mutex<crate::Browser>>().lock().unwrap().active;
                 area = tab.and_then(|t| crate::page_area(app, t));
             }
-            let to = os::mouse(main).zip(area).and_then(|(m, a)| place(m, os::size(tip), a)).unwrap_or((AWAY, AWAY));
-            let down = os::paste_keys();
-            if down && !held && to != (AWAY, AWAY) {
-                crate::march::pasted(app);
+            // Where the label goes: only while the mouse is over the game.
+            let over = os::mouse(main).zip(area).and_then(|(m, a)| place(m, os::size(tip), a));
+            let to = over.filter(|_| label).unwrap_or((AWAY, AWAY));
+            let down = os::keys();
+            if over.is_some() {
+                if down.0 && !held.0 && label {
+                    crate::march::pasted(app);
+                }
+                if down.1 && !held.1 {
+                    crate::march::undone(app);
+                }
             }
             held = down;
             if to != last {
@@ -181,11 +207,11 @@ mod os {
         unsafe { (GetForegroundWindow() as isize == main && GetCursorPos(&mut p) != 0).then_some((p.x, p.y)) }
     }
 
-    /// Ctrl+V is down, or was pressed since the last time this was asked.
-    pub fn paste_keys() -> bool {
+    /// Ctrl+V, Ctrl+Z: down, or pressed since the last time this was asked.
+    pub fn keys() -> (bool, bool) {
         let pressed = |key: i32| unsafe { GetAsyncKeyState(key) as u16 & 0x8001 != 0 };
-        let (ctrl, v) = (pressed(0x11), pressed(0x56));
-        ctrl && v
+        let (ctrl, v, z) = (pressed(0x11), pressed(0x56), pressed(0x5A));
+        (ctrl && v, ctrl && z)
     }
 
     pub fn size(tip: isize) -> (i32, i32) {
@@ -208,8 +234,8 @@ mod os {
     pub fn mouse(_main: isize) -> Option<(i32, i32)> {
         None
     }
-    pub fn paste_keys() -> bool {
-        false
+    pub fn keys() -> (bool, bool) {
+        (false, false)
     }
     pub fn size(_tip: isize) -> (i32, i32) {
         (0, 0)

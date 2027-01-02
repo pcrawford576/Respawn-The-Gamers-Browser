@@ -494,7 +494,7 @@ fn stop(app: &AppHandle) {
     }
     *LAST.lock().unwrap() = a.dir.file_name().map(|n| n.to_string_lossy().into_owned());
     *ACTIVE.lock().unwrap() = None;
-    crate::attack::recording_ended(app, a.tab);
+    crate::listen::recording_ended(app, a.tab);
 }
 
 #[cfg(windows)]
@@ -870,7 +870,7 @@ pub mod browser {
                 }
             })));
             // The new interface (Nov 2026) talks to the game server from a frame or worker of the page: those too.
-            // Off first: frames and workers the chat notifications or Attack Alert already listen to are announced again,
+            // Off first: frames and workers the chat notifications already listen to are announced again,
             // so they get this much room for replies too.
             send(&core, None, "Target.setAutoAttach", &AUTO_ATTACH.replacen("true", "false", 1), None);
             send(&core, None, "Target.setAutoAttach", AUTO_ATTACH, None);
